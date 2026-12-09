@@ -1,4 +1,4 @@
-mcp>=1.0.0,<2  # 2.x removed the decorator API server.py uses
+mcp>=1.0.0,<3  # 2.x removed the decorator API server.py uses
 httpx>=0.27.0
 pydantic>=2.6.0
 python-dotenv>=1.0.0
