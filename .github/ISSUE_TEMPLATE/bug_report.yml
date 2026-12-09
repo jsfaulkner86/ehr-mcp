@@ -1,0 +1,29 @@
+name: Bug report
+description: An MCP tool call returned wrong data, crashed, or a FHIR server response was mishandled.
+labels: [bug]
+body:
+  - type: textarea
+    id: sample
+    attributes:
+      label: Synthetic FHIR resource or tool call that shows the problem
+      description: Synthetic data only.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+  - type: checkboxes
+    id: no-phi
+    attributes:
+      label: Data check
+      options:
+        - label: This issue contains no real patient data, credentials or production endpoints.
+          required: true

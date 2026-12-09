@@ -29,6 +29,7 @@ One protocol. Any EHR. Any agent framework.
 [![Cursor](https://img.shields.io/badge/Cursor-Compatible-000000?style=flat-square)](#cursor--windsurf)
 [![arXiv](https://img.shields.io/badge/arXiv-2509.15957-b31b1b?style=flat-square)](https://doi.org/10.48550/arXiv.2509.15957)
 [![License](https://img.shields.io/badge/License-MIT-gray?style=flat-square)](LICENSE)
+[![CI](https://github.com/jsfaulkner86/ehr-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/jsfaulkner86/ehr-mcp/actions/workflows/ci.yml)
 
 <br />
 
@@ -330,6 +331,12 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 - [ ] `Coverage` + `Claim` tools for prior auth workflows
 - [ ] Cerner (Oracle Health) validation
 - [ ] OpenAPI spec for REST-based agent integration
+
+---
+
+## Contributing and security
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Use synthetic data only. Report security problems privately as described in [SECURITY.md](SECURITY.md). Changes are recorded in the [CHANGELOG](CHANGELOG.md).
 
 ---
 

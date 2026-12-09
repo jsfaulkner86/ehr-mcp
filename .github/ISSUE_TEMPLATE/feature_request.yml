@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an improvement or a new capability.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like to see
+  - type: checkboxes
+    id: no-phi
+    attributes:
+      label: Data check
+      options:
+        - label: This request contains no real patient data, credentials or production endpoints.
+          required: true

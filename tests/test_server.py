@@ -8,6 +8,7 @@ Verifies:
 - Unknown tool name returns graceful error string
 """
 
+from mcp import types
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -52,6 +53,25 @@ def mock_packager(mock_fhir_client):
     return packager
 
 
+async def list_tools(server):
+    """Ask the server for its tools the way an MCP client does (tools/list)."""
+    result = await server.request_handlers[types.ListToolsRequest](
+        types.ListToolsRequest(method="tools/list")
+    )
+    return result.root.tools
+
+
+async def call_tool(server, name, arguments):
+    """Call a tool the way an MCP client does (tools/call); returns the content list."""
+    result = await server.request_handlers[types.CallToolRequest](
+        types.CallToolRequest(
+            method="tools/call",
+            params=types.CallToolRequestParams(name=name, arguments=arguments),
+        )
+    )
+    return result.root.content
+
+
 class TestCreateServer:
 
     @pytest.mark.asyncio
@@ -59,7 +79,7 @@ class TestCreateServer:
         with patch("ehr_mcp.server.FHIRClient", return_value=mock_fhir_client), \
              patch("ehr_mcp.server.ClinicalContextPackager", return_value=mock_packager):
             server = create_server()
-            tools = await server.list_tools()
+            tools = await list_tools(server)
             tool_names = {t.name for t in tools}
             assert tool_names == EXPECTED_TOOLS
 
@@ -68,7 +88,7 @@ class TestCreateServer:
         with patch("ehr_mcp.server.FHIRClient", return_value=mock_fhir_client), \
              patch("ehr_mcp.server.ClinicalContextPackager", return_value=mock_packager):
             server = create_server()
-            result = await server.call_tool("get_patient_context", {"patient_id": "pt-001"})
+            result = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
             assert result
             assert len(result) == 1
             mock_packager.build_context.assert_called_once()
@@ -78,7 +98,7 @@ class TestCreateServer:
         with patch("ehr_mcp.server.FHIRClient", return_value=mock_fhir_client), \
              patch("ehr_mcp.server.ClinicalContextPackager", return_value=mock_packager):
             server = create_server()
-            result = await server.call_tool("get_patient", {"patient_id": "pt-001"})
+            result = await call_tool(server, "get_patient", {"patient_id": "pt-001"})
             mock_fhir_client.get_patient.assert_called_once_with("pt-001")
             assert result
 
@@ -87,7 +107,7 @@ class TestCreateServer:
         with patch("ehr_mcp.server.FHIRClient", return_value=mock_fhir_client), \
              patch("ehr_mcp.server.ClinicalContextPackager", return_value=mock_packager):
             server = create_server()
-            await server.call_tool("get_conditions", {"patient_id": "pt-001"})
+            await call_tool(server, "get_conditions", {"patient_id": "pt-001"})
             mock_fhir_client.get_conditions.assert_called_once_with("pt-001", 20)
 
     @pytest.mark.asyncio
@@ -95,7 +115,7 @@ class TestCreateServer:
         with patch("ehr_mcp.server.FHIRClient", return_value=mock_fhir_client), \
              patch("ehr_mcp.server.ClinicalContextPackager", return_value=mock_packager):
             server = create_server()
-            result = await server.call_tool("nonexistent_tool", {})
+            result = await call_tool(server, "nonexistent_tool", {})
             assert "Unknown tool" in result[0].text
 
     @pytest.mark.asyncio
@@ -105,6 +125,6 @@ class TestCreateServer:
         with patch("ehr_mcp.server.FHIRClient", return_value=mock_fhir_client), \
              patch("ehr_mcp.server.ClinicalContextPackager", return_value=mock_packager):
             server = create_server()
-            result = await server.call_tool("get_patient", {"patient_id": "pt-001"})
+            result = await call_tool(server, "get_patient", {"patient_id": "pt-001"})
             assert "FHIR 503 timeout" in result[0].text
             assert "False" in result[0].text  # MCPToolResult(success=False)

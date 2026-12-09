@@ -7,6 +7,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ---
 
+## [Unreleased]
+
+### Added
+- CI now really installs dependencies and runs the test suite (the previous steps were placeholders that ran nothing)
+- MIT LICENSE file (the README already stated MIT; the link was broken)
+- Code of conduct, issue forms, pull-request template and monthly Dependabot updates
+- CI badge and a contributing-and-security section in the README
+
+### Fixed
+- Pinned `mcp` below 2.0: MCP 2.x removed the decorator API `server.py` uses, so a fresh install produced a server that failed at start-up
+- Server tests call tools through the MCP request handlers, as a real client does; all 50 tests pass
+
 ## [0.1.0] — 2026-05-16
 
 ### Added
