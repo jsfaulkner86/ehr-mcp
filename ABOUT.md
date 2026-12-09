@@ -92,7 +92,7 @@ Their conclusion: EHR-MCP provides a solid infrastructure foundation for hospita
 
 This implementation was built by [John Faulkner](https://linkedin.com/in/johnathonfaulkner), Agentic AI Architect and founder of [The Faulkner Group](https://thefaulknergroupadvisors.com).
 
-John spent 14 years building and implementing Epic EHR systems across 12 enterprise health systems. He watched the same integration problems get rebuilt from scratch at every organization, by every team, for every new tool. After reading the Masayoshi et al. research validating the EHR-MCP approach in a real hospital setting, he built this open-source, vendor-agnostic implementation to make that infrastructure available to any health system — regardless of which EHR they run.
+John spent 14 years building and implementing Epic EHR systems across enterprise health systems. He watched the same integration problems get rebuilt from scratch at every organization, by every team, for every new tool. After reading the Masayoshi et al. research validating the EHR-MCP approach in a real hospital setting, he built this open-source, vendor-agnostic implementation to make that infrastructure available to any health system — regardless of which EHR they run.
 
 ---
 

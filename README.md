@@ -43,7 +43,7 @@ One protocol. Any EHR. Any agent framework.
 
 ## The Problem Every Healthcare AI Team Has
 
-I’ve watched this happen across 12 enterprise Epic health system deployments. A team decides to build a clinical AI agent. They have an LLM. They have a workflow. Then they hit the EHR integration wall:
+I’ve watched this happen across enterprise Epic health system deployments. A team decides to build a clinical AI agent. They have an LLM. They have a workflow. Then they hit the EHR integration wall:
 
 > SMART-on-FHIR app registration. RS384 JWT key pair generation. Token exchange implementation. FHIR R4 resource fetching. Vendor-specific quirk normalization. A typed data contract that downstream agents can actually work with.
 
@@ -365,6 +365,6 @@ MIT — See [LICENSE](./LICENSE).
 *The connective tissue for multi-agent healthcare AI.*
 
 *Part of The Faulkner Group’s healthcare agentic AI portfolio → [github.com/jsfaulkner86](https://github.com/jsfaulkner86)*  
-*Built from 14 years and 12 Epic enterprise health system deployments.*
+*Built from 14 years of Epic enterprise health system work.*
 
 </div>
