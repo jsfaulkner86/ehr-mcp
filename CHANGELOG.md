@@ -9,17 +9,22 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-09
+
 ### Added
 - CI now really installs dependencies and runs the test suite (the previous steps were placeholders that ran nothing)
 - MIT LICENSE file (the README already stated MIT; the link was broken)
-- Code of conduct, issue forms, pull-request template and monthly Dependabot updates
+- Code of conduct, issue forms, pull-request template and weekly grouped Dependabot updates (minor and patch only)
 - CI badge and a contributing-and-security section in the README
 
 ### Fixed
 - Pinned `mcp` below 2.0: MCP 2.x removed the decorator API `server.py` uses, so a fresh install produced a server that failed at start-up
 - Server tests call tools through the MCP request handlers, as a real client does; all 50 tests pass
 
-## [0.1.0] — 2026-05-16
+### Changed
+- One-click GitHub Codespaces setup: open the repo in the browser and run the tests with no install
+
+## [0.1.0] — 2026-03-20
 
 ### Added
 - **MCP Server** (`ehr_mcp/server.py`) — 9 MCP tools exposed via Model Context Protocol stdio transport
@@ -62,8 +67,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## Roadmap
 
-- [ ] `v0.2.0` — Epic sandbox end-to-end integration test suite + CI badge
-- [ ] `v0.2.0` — `requirements-dev.txt` + `pyproject.toml` + `pytest` test suite
+- [x] `v0.2.0` — `requirements-dev.txt` + `pyproject.toml` + `pytest` test suite + CI badge
+- [ ] `v0.3.0` — Epic sandbox end-to-end integration test suite
 - [ ] `v0.3.0` — Cerner (Oracle Health) validation
 - [ ] `v0.3.0` — Bidirectional write support (`Task`, `Communication`, `ServiceRequest`)
 - [ ] `v0.4.0` — `Coverage` + `Claim` tools for prior auth workflows

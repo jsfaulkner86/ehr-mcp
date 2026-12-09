@@ -1,0 +1,14 @@
+{
+  "name": "ehr-mcp",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "postCreateCommand": "pip install -r requirements.txt -r requirements-dev.txt",
+  "postAttachCommand": "echo 'Try: python -m pytest -q   (50 tests, no EHR credentials needed)'",
+  "customizations": {
+    "codespaces": {
+      "openFiles": [
+        "README.md",
+        "ehr_mcp/server.py"
+      ]
+    }
+  }
+}

@@ -33,7 +33,7 @@ One protocol. Any EHR. Any agent framework.
 
 <br />
 
-[MCP Tool Reference](#mcp-tool-reference) · [ClinicalContextBundle](#clinicalcontextbundle) · [Quick Start](#getting-started) · [Agent Integration](#connecting-an-agent) · [Roadmap](#roadmap)
+[MCP Tool Reference](#mcp-tool-reference) · [ClinicalContextBundle](#clinicalcontextbundle) · [Try it](#try-it-in-your-browser) · [Quick Start](#getting-started) · [Agent Integration](#connecting-an-agent) · [Roadmap](#roadmap)
 
 <br />
 
@@ -148,6 +148,18 @@ EHR-MCP implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-a
 | Any FHIR R4 Server | ✅ | ✅ | Via `FHIR_BASE_URL` |
 
 ---
+
+## Try it in your browser
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/jsfaulkner86/ehr-mcp?quickstart=1)
+
+Click **Open in GitHub Codespaces** (a free GitHub account is needed; it runs on your own account's free monthly hours). Everything installs automatically. When the terminal appears, run the test suite, which needs no EHR credentials:
+
+```bash
+python -m pytest -q
+```
+
+To call a real FHIR server, copy `.env.example` to `.env` and add credentials for a public sandbox you registered yourself. Never use real patient data.
 
 ## Getting Started
 
