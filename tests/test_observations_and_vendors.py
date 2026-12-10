@@ -57,7 +57,7 @@ def fake_client(vitals=VITALS, labs=LABS, fail=None):
     client.detect_vendor = AsyncMock(return_value="Epic")
     client.get_patient = AsyncMock(return_value={"resourceType": "Patient", "id": "pt-001"})
 
-    async def get_observations(patient_id, count=20, category=None, loinc_code=None):
+    async def get_observations(patient_id, count=20, category=None, loinc_code=None, **_):
         part = category or f"code:{loinc_code}"
         if part == fail or fail == "all":
             raise RuntimeError("HTTP 400")

@@ -55,7 +55,7 @@ A FHIR profile says which elements are 1..1 and which are 0..1. EHR-MCP enforces
 | `withheld_by_scope` | AKSP does not permit this agent to read it. Never fetched | No |
 | `not_requested` | Not part of the request | No |
 
-`truncated: true` means the EHR reported more records than were fetched (a Bundle `next` link). Only the first page is fetched today.
+Context assembly follows the EHR's next-page links, up to `EHR_MCP_CONTEXT_MAX_PAGES` pages per search (default 10). `truncated: true` means the EHR still reported more records after that limit, or sent a next-page link to another host, which is never followed.
 
 ### 2. Every record names the required fields it lacks
 

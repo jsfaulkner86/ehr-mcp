@@ -364,7 +364,7 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 |---|---|---|
 | Epic FHIR rate limiting or a slow resource | Bundle assembly delays or gaps under load | Per-request timeouts (30 s). In `get_patient_context` a failed resource is marked `retrieval_failed` and the rest of the bundle is returned; an agent's required input in that section is reported missing. No automatic retry or backoff yet (roadmap) |
 | Incomplete or stale data presented as complete | Agent scores from partial data | Section status, `missing_required` per record and per-agent required inputs; `agent_must_abstain` when anything is missing |
-| More records than one page | Older records silently absent | `truncated` flag on the section; required Observation inputs get their own per-code search. Paging is on the roadmap |
+| More records than one page | Older records silently absent | Context assembly follows the server's next-page links, up to `EHR_MCP_CONTEXT_MAX_PAGES` (default 10) per search; a section still cut short is flagged `truncated`. Next links to another host are never followed, so the token stays with the configured server. Single-resource tools return the first page |
 | RS384 token expiry during long agent session | Silent FHIR auth failure | Cached token refreshed automatically 60 seconds before it expires |
 | Vendor FHIR quirks (non-standard resource shapes, required search parameters) | Normalization failures or rejected searches | Observation searches use the US Core patient+category form that certified EHRs must support. Vendor-specific adapters on the roadmap; only Epic has been tested so far |
 | Vendor login differences (JWT vs client secret) | Cannot obtain a token | JWT login only today; client-secret support needed for some Oracle Health registrations (roadmap) |
@@ -382,7 +382,6 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 - [ ] Client-secret login (some Oracle Health system accounts)
 - [ ] OpenAPI spec for REST-based agent integration
 - [ ] Retry with backoff for rate-limited (HTTP 429) and transient FHIR errors
-- [ ] Follow Bundle `next` links (paging) instead of flagging truncation
 
 ---
 

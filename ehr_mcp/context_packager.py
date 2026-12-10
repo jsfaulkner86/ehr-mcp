@@ -11,6 +11,7 @@ without needing to understand FHIR internals or vendor quirks.
 """
 
 import logging
+import os
 from datetime import datetime, UTC
 from typing import Any
 from collections.abc import Iterable
@@ -71,6 +72,10 @@ OBSERVATION_CATEGORIES = ("vital-signs", "laboratory")
 
 # Page size for the per-code search behind each required Observation input.
 REQUIRED_INPUT_SEARCH_COUNT = 50
+
+# Pages followed per search when assembling a context bundle. A section still
+# marked truncated after this many pages says so; raise the limit per deployment.
+CONTEXT_MAX_PAGES = int(os.getenv("EHR_MCP_CONTEXT_MAX_PAGES", "10"))
 
 
 def _section_info(records: list, truncated: bool) -> SectionInfo:
@@ -147,7 +152,7 @@ class ClinicalContextPackager:
                     )
                     continue
                 attr, model, fetch = self._sections()[resource_type]
-                raws = await fetch(request.patient_id)
+                raws = await fetch(request.patient_id, max_pages=CONTEXT_MAX_PAGES)
                 records = [annotate_record(model.from_fhir(r)) for r in raws]
                 setattr(bundle, attr, records)
                 sections[key] = _section_info(records, getattr(raws, "truncated", False))
@@ -215,7 +220,9 @@ class ClinicalContextPackager:
         ]
         for part, kwargs in searches:
             try:
-                raws = await self.client.get_observations(patient_id, **kwargs)
+                raws = await self.client.get_observations(
+                    patient_id, max_pages=CONTEXT_MAX_PAGES, **kwargs
+                )
             except Exception as e:
                 failed.append(part)
                 logger.warning(

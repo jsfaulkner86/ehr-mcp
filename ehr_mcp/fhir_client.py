@@ -17,7 +17,7 @@ import os
 import logging
 from typing import Optional
 
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -42,12 +42,17 @@ _VENDOR_SIGNATURES: list[tuple[tuple[str, ...], str]] = [
 
 class SearchResults(list):
     """
-    Resources from one search page. truncated is True when the server reported
-    more results (a Bundle "next" link) than were fetched, so an absence in this
-    page does not prove an absence in the chart.
+    Resources from a search, across the pages fetched. truncated is True when
+    the server still reported more results (a Bundle "next" link) after the
+    last page fetched, so an absence here does not prove an absence in the chart.
     """
 
     truncated: bool = False
+    pages: int = 0
+
+
+def _has_next(bundle: dict) -> bool:
+    return any(link.get("relation") == "next" for link in bundle.get("link", []))
 
 
 def identify_vendor(publisher: str, software: str, base_url: str = "") -> str:
@@ -121,8 +126,15 @@ class FHIRClient:
             response.raise_for_status()
             return response.json()
 
-    async def search_resources(self, params: ResourceSearchParams) -> SearchResults:
-        """Search FHIR resources (first page only); see SearchResults.truncated."""
+    async def search_resources(
+        self, params: ResourceSearchParams, max_pages: int = 1
+    ) -> SearchResults:
+        """
+        Search FHIR resources, following the server's Bundle "next" links for
+        up to max_pages pages (1 = first page only). Stops early, and marks the
+        result truncated, at the page limit or if a next link points to another
+        host: the bearer token is only ever sent to the configured FHIR server.
+        """
         search_params = {"_count": str(params.count)}
 
         if params.patient_id:
@@ -132,34 +144,67 @@ class FHIRClient:
         if params.additional_params:
             search_params.update(params.additional_params)
 
-        url = f"{self.fhir_base_url}/{params.resource_type.value}"
-        headers = await self._get_headers()
+        url: Optional[str] = f"{self.fhir_base_url}/{params.resource_type.value}"
+        query: Optional[dict] = search_params
+        results = SearchResults()
+        seen: set[str] = set()
 
         async with httpx.AsyncClient() as client:
-            response = await client.get(url, headers=headers, params=search_params, timeout=30)
-            response.raise_for_status()
-            bundle = response.json()
+            while url is not None:
+                headers = await self._get_headers()  # refreshed if it expires mid-paging
+                response = await client.get(url, headers=headers, params=query, timeout=30)
+                response.raise_for_status()
+                bundle = response.json()
+                results.pages += 1
+                results.extend(e["resource"] for e in bundle.get("entry", []) if "resource" in e)
 
-        results = SearchResults(e["resource"] for e in bundle.get("entry", []) if "resource" in e)
-        results.truncated = any(link.get("relation") == "next" for link in bundle.get("link", []))
+                url, query = self._next_page(bundle, seen), None
+                if url is not None and results.pages >= max_pages:
+                    results.truncated = True
+                    url = None
+                elif url is None and _has_next(bundle):
+                    results.truncated = True  # a next link we would not follow
+
         return results
+
+    def _next_page(self, bundle: dict, seen: set[str]) -> Optional[str]:
+        """The next page URL if safe to follow, else None. Never logs the URL: it holds PHI."""
+        link = next(
+            (lk.get("url") for lk in bundle.get("link", []) if lk.get("relation") == "next"), None
+        )
+        if not link:
+            return None
+        resolved = urljoin(self.fhir_base_url + "/", link)
+        base, target = urlparse(self.fhir_base_url), urlparse(resolved)
+        if (target.scheme, target.netloc) != (base.scheme, base.netloc):
+            logger.warning("FHIR next link points to another host; paging stopped")
+            return None
+        if resolved in seen:
+            logger.warning("FHIR next link repeats a page already fetched; paging stopped")
+            return None
+        seen.add(resolved)
+        return resolved
 
     async def get_patient(self, patient_id: str) -> dict:
         return await self.get_resource("Patient", patient_id)
 
-    async def get_conditions(self, patient_id: str, count: int = 20) -> list:
+    async def get_conditions(
+        self, patient_id: str, count: int = 20, max_pages: int = 1
+    ) -> SearchResults:
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.CONDITION,
             patient_id=patient_id,
             count=count,
-        ))
+        ), max_pages=max_pages)
 
-    async def get_medications(self, patient_id: str, count: int = 20) -> list:
+    async def get_medications(
+        self, patient_id: str, count: int = 20, max_pages: int = 1
+    ) -> SearchResults:
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.MEDICATION_REQUEST,
             patient_id=patient_id,
             count=count,
-        ))
+        ), max_pages=max_pages)
 
     async def get_observations(
         self,
@@ -167,6 +212,7 @@ class FHIRClient:
         count: int = 20,
         category: str | None = None,
         loinc_code: str | None = None,
+        max_pages: int = 1,
     ) -> SearchResults:
         """
         Observations for a patient. category ("vital-signs" or "laboratory")
@@ -184,25 +230,31 @@ class FHIRClient:
             patient_id=patient_id,
             count=count,
             additional_params=extra or None,
-        ))
+        ), max_pages=max_pages)
 
-    async def get_allergies(self, patient_id: str, count: int = 20) -> list:
+    async def get_allergies(
+        self, patient_id: str, count: int = 20, max_pages: int = 1
+    ) -> SearchResults:
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.ALLERGY_INTOLERANCE,
             patient_id=patient_id,
             count=count,
-        ))
+        ), max_pages=max_pages)
 
-    async def get_encounters(self, patient_id: str, count: int = 10) -> list:
+    async def get_encounters(
+        self, patient_id: str, count: int = 10, max_pages: int = 1
+    ) -> SearchResults:
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.ENCOUNTER,
             patient_id=patient_id,
             count=count,
-        ))
+        ), max_pages=max_pages)
 
-    async def get_diagnostic_reports(self, patient_id: str, count: int = 10) -> list:
+    async def get_diagnostic_reports(
+        self, patient_id: str, count: int = 10, max_pages: int = 1
+    ) -> SearchResults:
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.DIAGNOSTIC_REPORT,
             patient_id=patient_id,
             count=count,
-        ))
+        ), max_pages=max_pages)

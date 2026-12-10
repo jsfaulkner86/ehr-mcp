@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+- **Paging.** Context assembly follows the EHR's Bundle next-page links, up to `EHR_MCP_CONTEXT_MAX_PAGES` pages per search (default 10). A section still cut short is flagged `truncated`. Next links to another host, scheme or port are never followed, so the bearer token is only sent to the configured FHIR server; a repeated link stops paging. Single-resource tools still return the first page.
+
 ### Changed — CI
 - CI installs the AI Kill Switch Protocol from `main`, so the end-to-end enforcement and data-contract tests run on every change instead of being skipped.
 
