@@ -9,6 +9,19 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Fixed — the server did not start
+- **Neither entry point ran the server.** `python main.py` called a method the MCP SDK does not have and crashed; `python -m ehr_mcp.server` (what `.mcp.json`, Claude Desktop and Cursor configs use) defined the server but never started it, and exited at once. Both now run the server over stdio. A test launches each as a real process and calls a tool through an MCP client.
+- Logging honours `EHR_MCP_LOG_LEVEL` (or the existing `MCP_LOG_LEVEL`, which nothing read before) and goes to stderr.
+
+### Added — resilience
+- **Retry with backoff.** FHIR requests that fail with HTTP 429, 502, 503 or 504, a timeout or a dropped connection are retried up to `EHR_MCP_MAX_RETRIES` times (default 3), with exponential backoff and jitter, honouring `Retry-After` (capped at `EHR_MCP_RETRY_MAX_DELAY`, default 30 s). Only reads are retried; EHR-MCP makes no writes. On HTTP 401 the token is renewed once and the request retried.
+- **Shared connection pool.** One HTTP connection pool per server instead of a new connection per request; closed when the server shuts down.
+- **Parallel context assembly.** `get_patient_context` fetches its sections, and the Observation category and per-code searches, in parallel. At most `EHR_MCP_MAX_CONCURRENCY` FHIR requests (default 4) are in flight at once, across all calls. Results do not depend on which request finished first.
+- Token refresh is serialized: parallel requests that find the token expired wait for one refresh.
+
+### Added — audit log
+- **One JSON audit record per tool call**, whatever the outcome (`success`, `incomplete`, `denied`, `invalid`, `error`): agent, tool, resource types, record count, duration, error, and the AKSP audit event ID. Never the patient ID: `patient_ref` is an HMAC-SHA256 under `EHR_MCP_AUDIT_HMAC_KEY`; `python -m ehr_mcp.audit ref <patient_id>` computes it for a search. Records go to the `ehr_mcp.audit` logger and, with `EHR_MCP_AUDIT_LOG_PATH`, an owner-only JSON-lines file. `EHR_MCP_AUDIT_REQUIRED=true` withholds a result whose record cannot be written.
+
 ### Added
 - **Paging.** Context assembly follows the EHR's Bundle next-page links, up to `EHR_MCP_CONTEXT_MAX_PAGES` pages per search (default 10). A section still cut short is flagged `truncated`. Next links to another host, scheme or port are never followed, so the bearer token is only sent to the configured FHIR server; a repeated link stops paging. Single-resource tools still return the first page.
 

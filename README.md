@@ -364,14 +364,35 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 
 | Failure Mode | Impact | Mitigation |
 |---|---|---|
-| Epic FHIR rate limiting or a slow resource | Bundle assembly delays or gaps under load | Per-request timeouts (30 s). In `get_patient_context` a failed resource is marked `retrieval_failed` and the rest of the bundle is returned; an agent's required input in that section is reported missing. No automatic retry or backoff yet (roadmap) |
+| Epic FHIR rate limiting or a slow resource | Bundle assembly delays or gaps under load | HTTP 429, 502, 503, 504, timeouts and dropped connections are retried with exponential backoff, honouring `Retry-After` (`EHR_MCP_MAX_RETRIES`, default 3). At most `EHR_MCP_MAX_CONCURRENCY` (default 4) FHIR requests are in flight at once, across all calls. Context sections are fetched in parallel within that cap. A section still failing is marked `retrieval_failed` and the rest of the bundle is returned; an agent's required input in that section is reported missing |
 | Incomplete or stale data presented as complete | Agent scores from partial data | Section status, `missing_required` per record and per-agent required inputs; `agent_must_abstain` when anything is missing |
 | More records than one page | Older records silently absent | Context assembly follows the server's next-page links, up to `EHR_MCP_CONTEXT_MAX_PAGES` (default 10) per search; a section still cut short is flagged `truncated`. Next links to another host are never followed, so the token stays with the configured server. Single-resource tools return the first page |
-| RS384 token expiry during long agent session | Silent FHIR auth failure | Cached token refreshed automatically 60 seconds before it expires |
+| RS384 token expiry during long agent session | Silent FHIR auth failure | Cached token refreshed automatically 60 seconds before it expires; one refresh at a time; a token the EHR rejects (HTTP 401) is replaced once and the request retried |
+| No record of which agent read which patient | Cannot answer an access audit | One JSON audit record per tool call (agent, tool, resource types, outcome, timing, AKSP audit ID), with a keyed patient reference instead of the patient ID. See [Audit log](#audit-log) |
 | Vendor FHIR quirks (non-standard resource shapes, required search parameters) | Normalization failures or rejected searches | Observation searches use the US Core patient+category form that certified EHRs must support. Vendor-specific adapters on the roadmap; only Epic has been tested so far |
 | Vendor login differences (JWT vs client secret) | Cannot obtain a token | JWT login only today; client-secret support needed for some Oracle Health registrations (roadmap) |
 | Agent requests data outside its approved scope | Unauthorized PHI access | `AKSP_ENFORCEMENT=required`: AT-006 gate denies the call before any FHIR request and halts the agent |
 | PHI in raw `search_fhir` output | Unmasked PHI reaching agent | Route through [`healthcare-compliance-guardrail`](https://github.com/jsfaulkner86/healthcare-compliance-guardrail) for PHI-safe delivery |
+
+---
+
+## Audit log
+
+Every tool call leaves one JSON record, whatever its outcome (`success`, `incomplete`, `denied`, `invalid`, `error`): agent, tool, resource types, record count, duration, the error if any and the AKSP audit event ID for denials and incomplete inputs. It supports HIPAA audit controls (45 CFR 164.312(b)).
+
+The patient ID is never written. With `EHR_MCP_AUDIT_HMAC_KEY` set, each record carries `patient_ref`, an HMAC-SHA256 of the patient ID under that key. To find every access to one patient, compute their reference and search the log:
+
+```bash
+python -m ehr_mcp.audit ref <patient_id>
+```
+
+| Setting | Effect |
+|---|---|
+| `EHR_MCP_AUDIT_HMAC_KEY` | Secret, at least 32 bytes. Without it, records do not identify the patient. Keep it in your secrets manager; rotating it breaks lookups across the change |
+| `EHR_MCP_AUDIT_LOG_PATH` | Append records to this JSON-lines file (created owner-read/write only). Records always also go to the `ehr_mcp.audit` logger |
+| `EHR_MCP_AUDIT_REQUIRED=true` | If a record cannot be written to the file, the call returns an error instead of its result. Needs `EHR_MCP_AUDIT_LOG_PATH` |
+
+Ship the file or logger output to your SIEM or log store with the retention your compliance program sets; EHR-MCP does not rotate or retain it.
 
 ---
 
@@ -383,7 +404,7 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 - [ ] Oracle Health, eClinicalWorks and athenahealth sandbox validation
 - [ ] Client-secret login (some Oracle Health system accounts)
 - [ ] OpenAPI spec for REST-based agent integration
-- [ ] Retry with backoff for rate-limited (HTTP 429) and transient FHIR errors
+- [x] Retry with backoff for rate-limited (HTTP 429) and transient FHIR errors
 
 ---
 

@@ -10,6 +10,7 @@ clean, typed, pre-packaged view of a patient's clinical state
 without needing to understand FHIR internals or vendor quirks.
 """
 
+import asyncio
 import logging
 import os
 from datetime import datetime, UTC
@@ -132,37 +133,16 @@ class ClinicalContextPackager:
             for rt in CONTEXT_RESOURCE_TYPES
         }
 
-        for resource_type in request.include_resources:
-            key = resource_type.value
-            if key in withheld:
-                continue
-            try:
-                if resource_type == FHIRResourceType.OBSERVATION:
-                    sections[key] = await self._fetch_observations(
-                        request.patient_id, bundle, observation_codes(required)
-                    )
-                    continue
-                if resource_type == FHIRResourceType.PATIENT:
-                    raw = await self.client.get_patient(request.patient_id)
-                    bundle.patient = annotate_record(PatientResource.from_fhir(raw))
-                    sections[key] = SectionInfo(
-                        status=SectionStatus.RETRIEVED,
-                        count=1,
-                        incomplete_records=int(bool(bundle.patient.missing_required)),
-                    )
-                    continue
-                attr, model, fetch = self._sections()[resource_type]
-                raws = await fetch(request.patient_id, max_pages=CONTEXT_MAX_PAGES)
-                records = [annotate_record(model.from_fhir(r)) for r in raws]
-                setattr(bundle, attr, records)
-                sections[key] = _section_info(records, getattr(raws, "truncated", False))
-            except Exception as e:
-                sections[key] = SectionInfo(
-                    status=SectionStatus.RETRIEVAL_FAILED, error_type=type(e).__name__
-                )
-                logger.warning(
-                    "Failed to fetch %s for context bundle: %s", key, type(e).__name__
-                )
+        # Sections are fetched in parallel; the FHIR client caps requests in flight.
+        wanted = [r for r in request.include_resources if r.value not in withheld]
+        results = await asyncio.gather(
+            *(
+                self._fetch_section(resource_type, request.patient_id, bundle, required)
+                for resource_type in wanted
+            )
+        )
+        for resource_type, info in zip(wanted, results, strict=True):
+            sections[resource_type.value] = info
 
         bundle.sections = sections
         # Re-validate so the active counts reflect the lists assigned above.
@@ -177,6 +157,37 @@ class ClinicalContextPackager:
             bundle.completeness.complete,
         )
         return bundle
+
+    async def _fetch_section(
+        self,
+        resource_type: FHIRResourceType,
+        patient_id: str,
+        bundle: ClinicalContextBundle,
+        required: list[RequiredInput],
+    ) -> SectionInfo:
+        """Fetch one section into the bundle; a failure becomes its status, never an exception."""
+        key = resource_type.value
+        try:
+            if resource_type == FHIRResourceType.OBSERVATION:
+                return await self._fetch_observations(
+                    patient_id, bundle, observation_codes(required)
+                )
+            if resource_type == FHIRResourceType.PATIENT:
+                raw = await self.client.get_patient(patient_id)
+                bundle.patient = annotate_record(PatientResource.from_fhir(raw))
+                return SectionInfo(
+                    status=SectionStatus.RETRIEVED,
+                    count=1,
+                    incomplete_records=int(bool(bundle.patient.missing_required)),
+                )
+            attr, model, fetch = self._sections()[resource_type]
+            raws = await fetch(patient_id, max_pages=CONTEXT_MAX_PAGES)
+            records = [annotate_record(model.from_fhir(r)) for r in raws]
+            setattr(bundle, attr, records)
+            return _section_info(records, getattr(raws, "truncated", False))
+        except Exception as e:
+            logger.warning("Failed to fetch %s for context bundle: %s", key, type(e).__name__)
+            return SectionInfo(status=SectionStatus.RETRIEVAL_FAILED, error_type=type(e).__name__)
 
     def _sections(self) -> dict[FHIRResourceType, tuple[str, Any, Any]]:
         """List sections: bundle attribute, typed model, client fetch."""
@@ -214,21 +225,29 @@ class ClinicalContextPackager:
         truncated: list[str] = []
         succeeded = 0
 
-        searches = [(cat, {"category": cat}) for cat in OBSERVATION_CATEGORIES] + [
+        searches: list[tuple[str, dict[str, Any]]] = [
+            (cat, {"category": cat}) for cat in OBSERVATION_CATEGORIES
+        ] + [
             (f"code:{code}", {"loinc_code": code, "count": REQUIRED_INPUT_SEARCH_COUNT})
             for code in loinc_codes
         ]
-        for part, kwargs in searches:
-            try:
-                raws = await self.client.get_observations(
-                    patient_id, max_pages=CONTEXT_MAX_PAGES, **kwargs
-                )
-            except Exception as e:
+        outcomes = await asyncio.gather(
+            *(
+                self.client.get_observations(patient_id, max_pages=CONTEXT_MAX_PAGES, **kwargs)
+                for _, kwargs in searches
+            ),
+            return_exceptions=True,
+        )
+        # Processed in search order, so the result does not depend on which finished first.
+        for (part, _), raws in zip(searches, outcomes, strict=True):
+            if isinstance(raws, BaseException):
+                if not isinstance(raws, Exception):
+                    raise raws  # cancellation and the like are not a failed search
                 failed.append(part)
                 logger.warning(
                     "Failed Observation search %s for context bundle: %s",
                     part,
-                    type(e).__name__,
+                    type(raws).__name__,
                 )
                 continue
             succeeded += 1

@@ -15,6 +15,7 @@ Flow:
   5. Auto-refresh when token expires
 """
 
+import asyncio
 import os
 import time
 import uuid
@@ -60,6 +61,9 @@ class SMARTBackendAuth:
         self._token: str | None = None
         self._token_expires_at: float = 0
         self._private_key: str | None = None
+        # One token request at a time: parallel FHIR calls that all find the
+        # token expired wait for one refresh instead of each requesting a token.
+        self._lock = asyncio.Lock()
 
         self._load_private_key()
 
@@ -98,11 +102,27 @@ class SMARTBackendAuth:
         }
         return jwt.encode(payload, private_key, algorithm="RS384")
 
-    async def get_token(self) -> str:
-        """Return a valid bearer token, refreshing if expired."""
+    def _cached_token(self) -> str | None:
+        """The cached token if it is valid for at least another 60 seconds."""
         if self._token and time.time() < self._token_expires_at - 60:
             return self._token
+        return None
 
+    def invalidate(self) -> None:
+        """Drop the cached token, e.g. after the FHIR server rejected it (HTTP 401)."""
+        self._token = None
+        self._token_expires_at = 0
+
+    async def get_token(self) -> str:
+        """Return a valid bearer token, refreshing if expired."""
+        token = self._cached_token()
+        if token:
+            return token
+        async with self._lock:
+            # Another caller may have refreshed it while this one waited.
+            return self._cached_token() or await self._request_token()
+
+    async def _request_token(self) -> str:
         logger.info("Requesting new SMART backend services token...")
         assertion = self._build_client_assertion()
 
@@ -121,7 +141,8 @@ class SMARTBackendAuth:
             response.raise_for_status()
             token_data = response.json()
 
-        self._token = token_data["access_token"]
+        token: str = token_data["access_token"]
+        self._token = token
         self._token_expires_at = time.time() + token_data.get("expires_in", 3600)
         logger.info("SMART token acquired successfully.")
-        return self._token
+        return token

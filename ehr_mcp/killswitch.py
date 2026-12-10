@@ -81,6 +81,8 @@ class GateResult:
     """Outcome of a gate check. denial set: refuse the call with that message."""
 
     denial: str | None = None
+    # AKSP audit event for a denial, so EHR-MCP's own audit record can point to it.
+    audit_event_id: str | None = None
     # get_patient_context only: the resource types the agent may receive, and those withheld.
     include_resources: list[FHIRResourceType] | None = None
     withheld_resources: list[str] = field(default_factory=list)
@@ -148,7 +150,7 @@ class KillSwitchGate:
             actions = tool_actions(tool, arguments)
             if actions is None:
                 return GateResult()
-            return GateResult(denial=await self._authorize_all(tool, actions))
+            return await self._authorize_all(tool, actions) or GateResult()
         except Exception as exc:  # fail closed: no decision means no access
             logger.error("AKSP gate error on tool %s: %s", tool, type(exc).__name__)
             return GateResult(denial="Denied by AI Kill Switch Protocol: scope check unavailable.")
@@ -195,19 +197,22 @@ class KillSwitchGate:
         if FHIRResourceType.PATIENT not in permitted:
             # No Patient access means no context at all; authorize() records it and fires AT-006.
             permitted = [FHIRResourceType.PATIENT]
-        denial = await self._authorize_all(
+        denied = await self._authorize_all(
             "get_patient_context", [f"fhir.read:{r.value}" for r in permitted]
         )
-        if denial is not None:
-            return GateResult(denial=denial)
+        if denied is not None:
+            return denied
         if withheld:
             logger.info(
                 "AKSP minimum necessary: get_patient_context withheld %s", ",".join(withheld)
             )
         return GateResult(include_resources=permitted, withheld_resources=withheld)
 
-    async def _authorize_all(self, tool: str, actions: list[str]) -> str | None:
-        """Authorize each action; stop at the first denial so one call causes one halt."""
+    async def _authorize_all(self, tool: str, actions: list[str]) -> GateResult | None:
+        """
+        Authorize each action; stop at the first denial so one call causes one halt.
+        None when every action is allowed.
+        """
         for action in actions:
             decision = await asyncio.to_thread(self._authorizer.authorize, self.agent_id, action)
             if not decision.allowed:
@@ -218,10 +223,13 @@ class KillSwitchGate:
                     decision.reason,
                     decision.audit_event_id,
                 )
-                return (
-                    f"Denied by AI Kill Switch Protocol (AT-006): {decision.reason}. "
-                    f"Audit ID {decision.audit_event_id}. "
-                    "This agent has been halted pending review."
+                return GateResult(
+                    denial=(
+                        f"Denied by AI Kill Switch Protocol (AT-006): {decision.reason}. "
+                        f"Audit ID {decision.audit_event_id}. "
+                        "This agent has been halted pending review."
+                    ),
+                    audit_event_id=decision.audit_event_id,
                 )
         return None
 

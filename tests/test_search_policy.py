@@ -3,7 +3,7 @@ Tests for ehr_mcp/search_policy.py and ResourceSearchParams: a search stays one
 resource type for one patient, whatever the agent puts in additional_params.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -104,15 +104,12 @@ class TestResourceSearchParams:
 
 
 async def query_sent(params: ResourceSearchParams) -> dict:
-    client = FHIRClient.__new__(FHIRClient)
-    client.fhir_base_url = "https://fhir.example.org"
+    response = MagicMock(status_code=200, json=lambda: {"entry": []})
+    http = MagicMock(get=AsyncMock(return_value=response))
+    client = FHIRClient("https://fhir.example.org", auth=MagicMock(), http_client=http)
     client._get_headers = AsyncMock(return_value={})
-    response = MagicMock(json=lambda: {"entry": []})
-    http = AsyncMock()
-    http.__aenter__.return_value.get = AsyncMock(return_value=response)
-    with patch("ehr_mcp.fhir_client.httpx.AsyncClient", return_value=http):
-        await client.search_resources(params)
-    call = http.__aenter__.return_value.get.call_args
+    await client.search_resources(params)
+    call = http.get.call_args
     return {"url": call.args[0], **call.kwargs["params"]}
 
 
