@@ -33,6 +33,9 @@ class FakeAuthorizer:
     allowed: set[str] = field(default_factory=set)
     calls: list[tuple[str, str]] = field(default_factory=list)
 
+    def permits(self, agent_id: str, action: str) -> bool:
+        return action in self.allowed
+
     def authorize(self, agent_id: str, action: str) -> Decision:
         self.calls.append((agent_id, action))
         if action in self.allowed:
@@ -81,11 +84,12 @@ class TestToolActions:
         assert ks.tool_actions("get_observations", {}) == ["fhir.read:Observation"]
         assert ks.tool_actions("get_medications", {}) == ["fhir.read:MedicationRequest"]
 
-    def test_patient_context_needs_every_resource_it_reads(self):
-        actions = ks.tool_actions("get_patient_context", {"patient_id": "x"})
-        assert "fhir.read:Patient" in actions
-        assert "fhir.read:MedicationRequest" in actions
-        assert len(actions) == 7
+    def test_patient_context_mapping_matches_what_the_tool_reads(self):
+        from ehr_mcp.schemas import PatientContextRequest
+
+        assert (
+            ks.PATIENT_CONTEXT_RESOURCES == PatientContextRequest(patient_id="x").include_resources
+        )
 
     def test_search_fhir_uses_requested_resource_type(self):
         assert ks.tool_actions("search_fhir", {"resource_type": "Coverage"}) == [
@@ -122,19 +126,32 @@ class TestGateInServer:
         fhir_client.get_patient.assert_called_once_with("pt-001")
         assert auth.calls == [("agt-001", "fhir.read:Patient")]
 
-    async def test_composite_tool_denied_if_any_permission_missing(self, fhir_client, packager):
-        auth = FakeAuthorizer(allowed={"fhir.read:Patient", "fhir.read:Observation"})
+    async def test_patient_context_narrowed_to_permitted_types(self, fhir_client, packager):
+        auth = FakeAuthorizer(allowed={"fhir.read:Patient", "fhir.read:Condition"})
+        server = make_server(ks.KillSwitchGate("agt-001", auth), fhir_client, packager)
+        text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
+        request = packager.build_context.call_args.args[0]
+        assert [r.value for r in request.include_resources] == ["Patient", "Condition"]
+        assert "_withheld_by_scope" in text
+        assert "MedicationRequest" in text and "AllergyIntolerance" in text
+        # Withheld types are never authorized, so they never fire AT-006.
+        assert [a for _, a in auth.calls] == ["fhir.read:Patient", "fhir.read:Condition"]
+
+    async def test_patient_context_full_access_withholds_nothing(self, fhir_client, packager):
+        allowed = {f"fhir.read:{r.value}" for r in ks.PATIENT_CONTEXT_RESOURCES}
+        server = make_server(
+            ks.KillSwitchGate("agt-001", FakeAuthorizer(allowed=allowed)), fhir_client, packager
+        )
+        text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
+        assert "_withheld_by_scope" not in text
+
+    async def test_patient_context_denied_without_patient_access(self, fhir_client, packager):
+        auth = FakeAuthorizer(allowed={"fhir.read:Condition"})
         server = make_server(ks.KillSwitchGate("agt-001", auth), fhir_client, packager)
         text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
         packager.build_context.assert_not_called()
         assert "AT-006" in text
-
-    async def test_checking_stops_at_first_denial(self, fhir_client, packager):
-        # One bad call must cause one halt, not a halt plus a "halted agent retried" escalation.
-        auth = FakeAuthorizer(allowed={"fhir.read:Patient"})
-        server = make_server(ks.KillSwitchGate("agt-001", auth), fhir_client, packager)
-        await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
-        assert len(auth.calls) == 2  # Patient allowed, Condition denied, stop
+        assert [a for _, a in auth.calls] == ["fhir.read:Patient"]  # one denial, one halt
 
     async def test_gate_error_fails_closed(self, fhir_client, packager):
         class Broken:
@@ -236,6 +253,16 @@ class TestEndToEndWithAKSP:
         assert aksp["halts"][0].target_id == "agt-001"
         assert aksp["alerts"][0]["security"] is True
         assert "pt-001" not in aksp["audit"].read_text()
+
+    async def test_patient_context_minimum_necessary_without_halt(
+        self, aksp, fhir_client, packager
+    ):
+        server = make_server(ks.KillSwitchGate("agt-001", aksp["guard"]), fhir_client, packager)
+        text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
+        request = packager.build_context.call_args.args[0]
+        assert [r.value for r in request.include_resources] == ["Patient"]
+        assert "_withheld_by_scope" in text
+        assert aksp["halts"] == []
 
     async def test_halted_agent_blocked_from_in_scope_reads(self, aksp, fhir_client, packager):
         server = make_server(ks.KillSwitchGate("agt-001", aksp["guard"]), fhir_client, packager)

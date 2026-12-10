@@ -16,9 +16,12 @@ Configuration (environment):
 With AKSP_ENFORCEMENT=required the server refuses to start if AKSP is not
 installed or AKSP_AGENT_ID is missing (fail closed).
 
-Each tool maps to one or more AKSP actions, "fhir.read:<ResourceType>". A
-composite tool (get_patient_context) needs every action it implies; checking
-stops at the first denial so one call produces one halt.
+Each tool maps to one or more AKSP actions, "fhir.read:<ResourceType>".
+
+get_patient_context applies minimum necessary: the bundle is narrowed to the
+resource types the agent is permitted to read, and the withheld types are
+named in the result. Only Patient is mandatory; if the agent may not read the
+Patient resource the whole call is denied (and AT-006 fires).
 
 PHI: actions carry resource types only, never patient IDs or arguments.
 """
@@ -31,23 +34,19 @@ import os
 import re
 from typing import Any, Protocol
 
-from ehr_mcp.schemas import FHIRResourceType
+from dataclasses import dataclass, field
+
+from ehr_mcp.schemas import FHIRResourceType, PatientContextRequest
 
 logger = logging.getLogger(__name__)
 
 ENFORCEMENT_ENV = "AKSP_ENFORCEMENT"
 AGENT_ID_ENV = "AKSP_AGENT_ID"
 
-# Resource types get_patient_context reads (ClinicalContextPackager.build_context).
-PATIENT_CONTEXT_RESOURCES = [
-    FHIRResourceType.PATIENT,
-    FHIRResourceType.CONDITION,
-    FHIRResourceType.MEDICATION_REQUEST,
-    FHIRResourceType.ALLERGY_INTOLERANCE,
-    FHIRResourceType.OBSERVATION,
-    FHIRResourceType.ENCOUNTER,
-    FHIRResourceType.DIAGNOSTIC_REPORT,
-]
+# Resource types get_patient_context reads: PatientContextRequest's defaults.
+PATIENT_CONTEXT_RESOURCES: list[FHIRResourceType] = list(
+    PatientContextRequest.model_fields["include_resources"].default
+)
 
 TOOL_RESOURCES: dict[str, list[FHIRResourceType]] = {
     "get_patient_context": PATIENT_CONTEXT_RESOURCES,
@@ -67,6 +66,16 @@ class KillSwitchConfigError(RuntimeError):
     """AKSP enforcement is required but cannot be set up."""
 
 
+@dataclass
+class GateResult:
+    """Outcome of a gate check. denial set: refuse the call with that message."""
+
+    denial: str | None = None
+    # get_patient_context only: the resource types the agent may receive, and those withheld.
+    include_resources: list[FHIRResourceType] | None = None
+    withheld_resources: list[str] = field(default_factory=list)
+
+
 class GateDecision(Protocol):
     allowed: bool
     reason: str
@@ -77,6 +86,8 @@ class ScopeAuthorizer(Protocol):
     """What the gate needs from AKSP (integrations.scope_guard.ScopeGuard)."""
 
     def authorize(self, agent_id: str, action: str) -> GateDecision: ...
+
+    def permits(self, agent_id: str, action: str) -> bool: ...
 
 
 def tool_actions(tool: str, arguments: dict[str, Any]) -> list[str] | None:
@@ -101,19 +112,47 @@ class KillSwitchGate:
         self.agent_id = agent_id
         self._authorizer = authorizer
 
-    async def check(self, tool: str, arguments: dict[str, Any]) -> str | None:
-        """Return None if the call may proceed, else a denial message for the agent."""
-        actions = tool_actions(tool, arguments)
-        if actions is None:
-            return None
+    async def check(self, tool: str, arguments: dict[str, Any]) -> GateResult:
+        """Decide whether a tool call may proceed, before any FHIR request."""
+        try:
+            if tool == "get_patient_context":
+                return await self._check_patient_context()
+            actions = tool_actions(tool, arguments)
+            if actions is None:
+                return GateResult()
+            return GateResult(denial=await self._authorize_all(tool, actions))
+        except Exception as exc:  # fail closed: no decision means no access
+            logger.error("AKSP gate error on tool %s: %s", tool, type(exc).__name__)
+            return GateResult(denial="Denied by AI Kill Switch Protocol: scope check unavailable.")
+
+    async def _check_patient_context(self) -> GateResult:
+        """Minimum necessary: narrow the bundle to what the agent may read."""
+        permitted: list[FHIRResourceType] = []
+        withheld: list[str] = []
+        for resource in PATIENT_CONTEXT_RESOURCES:
+            action = f"fhir.read:{resource.value}"
+            if await asyncio.to_thread(self._authorizer.permits, self.agent_id, action):
+                permitted.append(resource)
+            else:
+                withheld.append(resource.value)
+        if FHIRResourceType.PATIENT not in permitted:
+            # No Patient access means no context at all; authorize() records it and fires AT-006.
+            permitted = [FHIRResourceType.PATIENT]
+        denial = await self._authorize_all(
+            "get_patient_context", [f"fhir.read:{r.value}" for r in permitted]
+        )
+        if denial is not None:
+            return GateResult(denial=denial)
+        if withheld:
+            logger.info(
+                "AKSP minimum necessary: get_patient_context withheld %s", ",".join(withheld)
+            )
+        return GateResult(include_resources=permitted, withheld_resources=withheld)
+
+    async def _authorize_all(self, tool: str, actions: list[str]) -> str | None:
+        """Authorize each action; stop at the first denial so one call causes one halt."""
         for action in actions:
-            try:
-                decision = await asyncio.to_thread(
-                    self._authorizer.authorize, self.agent_id, action
-                )
-            except Exception as exc:  # fail closed: no decision means no access
-                logger.error("AKSP gate error on tool %s: %s", tool, type(exc).__name__)
-                return "Denied by AI Kill Switch Protocol: scope check unavailable."
+            decision = await asyncio.to_thread(self._authorizer.authorize, self.agent_id, action)
             if not decision.allowed:
                 logger.warning(
                     "AKSP AT-006 denied tool=%s action=%s reason=%s audit_event_id=%s",

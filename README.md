@@ -279,7 +279,7 @@ AKSP_AGENT_ID=agt-001          # the registered agent this server instance serve
 With `AKSP_ENFORCEMENT=required`, every tool call is checked against the calling agent's permissions in the [AI Kill Switch Protocol](https://github.com/jsfaulkner86/ai-killswitch-protocol) agent registry **before** any FHIR request is made (trigger AT-006). An out-of-scope call is refused, never reaches the EHR, halts the agent and raises a security alert.
 
 - Run one EHR-MCP instance per agent and set `AKSP_AGENT_ID` in its deployment config. The agent never supplies its own identity.
-- `get_patient_context` reads seven resource types; the agent must be permitted all of them, or use the single-resource tools.
+- **Minimum necessary:** `get_patient_context` returns only the resource types the agent is permitted to read and lists the rest under `_withheld_by_scope`. Withholding is not a violation. An agent with no access to the Patient resource is denied outright.
 - With enforcement required, the server refuses to start if the AKSP package or `AKSP_AGENT_ID` is missing. The default (`disabled`) is for local development only.
 
 **Epic FHIR Sandbox:** [fhir.epic.com](https://fhir.epic.com) — free registration, full R4 resource access for development.

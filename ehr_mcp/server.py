@@ -191,19 +191,25 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
         # AKSP AT-006: scope check before any EHR access. A denied call never reaches FHIR.
+        scope = None
         if gate is not None:
-            denial = await gate.check(name, arguments or {})
-            if denial is not None:
-                result = MCPToolResult(success=False, error=denial)
+            scope = await gate.check(name, arguments or {})
+            if scope.denial is not None:
+                result = MCPToolResult(success=False, error=scope.denial)
                 return [types.TextContent(type="text", text=str(result.model_dump()))]
 
         try:
             if name == "get_patient_context":
                 request = PatientContextRequest(patient_id=arguments["patient_id"])
+                if scope is not None and scope.include_resources is not None:
+                    # AKSP minimum necessary: only the resource types this agent may read.
+                    request.include_resources = scope.include_resources
                 bundle = await packager.build_context(request)
                 include_summary = arguments.get("include_summary", True)
 
                 result = bundle.model_dump()
+                if scope is not None and scope.withheld_resources:
+                    result["_withheld_by_scope"] = scope.withheld_resources
                 if include_summary:
                     result["_summary"] = packager.summarize(bundle)
 
