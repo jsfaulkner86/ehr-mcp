@@ -13,7 +13,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **AI Kill Switch Protocol enforcement (AT-006).** With `AKSP_ENFORCEMENT=required`, every tool call is checked against the agent's permissions in the AKSP agent registry before any FHIR request. Out-of-scope calls are refused, never reach the EHR, and halt the agent with a security alert. Fails closed: a gate error denies, and the server will not start if enforcement is required but not configured. Off by default for local development. Optional install: `ehr-mcp[killswitch]`.
 - **Minimum necessary for `get_patient_context`.** Under enforcement, the bundle contains only the resource types the agent is permitted to read; withheld types are listed in `_withheld_by_scope` and do not halt the agent.
 
+### Added — documentation
+- `docs/use-cases.md`: 11 use cases for reviewers, each with an implemented / partial / roadmap status. Linked from the README.
+
 ### Fixed
+- README and CLAUDE.md overstated three behaviours. Corrected: there is no automatic retry or backoff yet (now on the roadmap); the token is refreshed 60 seconds before expiry, not 5 minutes; context resources are fetched one after another; and the server never calls OpenAI (the key is only for the LangChain example).
 - `pyproject.toml` build backend (`setuptools.backends.legacy:build` does not exist), so the package can be installed.
 
 ## [0.2.0] — 2026-12-09

@@ -57,7 +57,7 @@ Defines all 9 MCP tools exposed to agent frameworks. Uses `mcp.server.Server` wi
 | `search_fhir` | Raw FHIR search (advanced) |
 
 ### `ehr_mcp/auth.py`
-Implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-app-launch/backend-services.html). Generates RS384-signed JWT assertions and exchanges them for Bearer tokens. Handles token caching and pre-expiry refresh (5-min rotation buffer). No user login — system-to-system only.
+Implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-app-launch/backend-services.html). Generates RS384-signed JWT assertions and exchanges them for Bearer tokens. Handles token caching and refreshes the token 60 seconds before it expires (the JWT assertion itself is valid for 5 minutes). No user login — system-to-system only.
 
 **Key class:** `SMARTAuthClient`
 - `get_access_token()` → cached Bearer token string
@@ -73,7 +73,7 @@ Async FHIR R4 resource fetcher. Uses `httpx.AsyncClient`. All methods are `async
 - `search_resources(params: ResourceSearchParams)` → raw FHIR Bundle
 
 ### `ehr_mcp/context_packager.py`
-Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Runs resource fetches concurrently via `asyncio.gather`. Also provides `summarize(bundle)` which generates a plain-language clinical summary string (calls OpenAI if `OPENAI_API_KEY` is set; falls back to structured text summary).
+Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetches the requested resource types one after another; a resource that fails is logged and skipped, so the bundle can be partial. Also provides `summarize(bundle)`, which builds a plain-language summary string locally from the bundle (no external LLM call).
 
 **Key class:** `ClinicalContextPackager`
 - `build_context(request: PatientContextRequest)` → `ClinicalContextBundle`
@@ -103,7 +103,7 @@ SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 # Optional
 MCP_SERVER_NAME=ehr-mcp
 MCP_SERVER_VERSION=0.1.0
-OPENAI_API_KEY=your_key_here   # Only for AI-generated clinical summaries
+OPENAI_API_KEY=your_key_here   # Only for examples/langchain_example.py; the server never calls OpenAI
 AKSP_ENFORCEMENT=disabled      # required in any PHI deployment (AT-006 scope gate)
 AKSP_AGENT_ID=agt-001          # set by the deployment, never by the agent
 AKSP_AGENT_REGISTRY_PATH=...   # AKSP agents/agent-registry.yaml

@@ -53,6 +53,12 @@ EHR-MCP is the protocol layer that eliminates that work. Your agent calls `get_p
 
 ---
 
+## Use Cases
+
+**[Use cases →](./docs/use-cases.md)**: 11 scenarios, from giving a new agent EHR access to minimum necessary context per agent. Each one states what is implemented, what is partial and what is on the roadmap, plus what EHR-MCP is *not*.
+
+---
+
 ## How It Works
 
 ```
@@ -269,7 +275,7 @@ SMART_CLIENT_ID=your_client_id
 SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 MCP_SERVER_NAME=ehr-mcp
 MCP_SERVER_VERSION=0.1.0
-OPENAI_API_KEY=your_key_here   # Only required for summary generation
+OPENAI_API_KEY=your_key_here   # Only for examples/langchain_example.py; the server never calls OpenAI
 AKSP_ENFORCEMENT=required      # AI Kill Switch Protocol scope gate (see below)
 AKSP_AGENT_ID=agt-001          # the registered agent this server instance serves
 ```
@@ -339,8 +345,8 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 
 | Failure Mode | Impact | Mitigation |
 |---|---|---|
-| Epic FHIR rate limiting | Bundle assembly delays under load | Exponential backoff + per-resource timeout handling |
-| RS384 token expiry during long agent session | Silent FHIR auth failure | Pre-expiry token refresh with 5-min rotation buffer |
+| Epic FHIR rate limiting or a slow resource | Bundle assembly delays or gaps under load | Per-request timeouts (30 s). In `get_patient_context` a failed resource is skipped and the rest of the bundle is returned. No automatic retry or backoff yet (roadmap) |
+| RS384 token expiry during long agent session | Silent FHIR auth failure | Cached token refreshed automatically 60 seconds before it expires |
 | Vendor FHIR quirks (non-standard resource shapes) | Normalization failures | Vendor-specific adapters in roadmap; current Epic validation tested |
 | Agent requests data outside its approved scope | Unauthorized PHI access | `AKSP_ENFORCEMENT=required`: AT-006 gate denies the call before any FHIR request and halts the agent |
 | PHI in raw `search_fhir` output | Unmasked PHI reaching agent | Route through [`healthcare-compliance-guardrail`](https://github.com/jsfaulkner86/healthcare-compliance-guardrail) for PHI-safe delivery |
@@ -354,6 +360,7 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 - [ ] `Coverage` + `Claim` tools for prior auth workflows
 - [ ] Cerner (Oracle Health) validation
 - [ ] OpenAPI spec for REST-based agent integration
+- [ ] Retry with backoff for rate-limited (HTTP 429) and transient FHIR errors
 
 ---
 
