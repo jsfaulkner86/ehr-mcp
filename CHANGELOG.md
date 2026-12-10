@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed — CI
+- CI installs the AI Kill Switch Protocol from `main`, so the end-to-end enforcement and data-contract tests run on every change instead of being skipped.
+
 ## [0.3.0] — 2026-12-10
 
 ### Changed — bundle schema 2.0 (contract change)
@@ -21,9 +24,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Per-agent SMART scopes.** Under AKSP enforcement the token is requested only for the resource types the agent may read (v1 `.read` or v2 `.rs` via `SMART_SCOPE_STYLE`). `SMART_SCOPE` may narrow, never widen; the server refuses to start otherwise.
 - Searches report truncation (a Bundle `next` link).
 - `docs/fhir-data-contract.md`: the full contract. Use cases 7a and 7b.
-
-### Changed — CI
-- CI installs the AI Kill Switch Protocol from `main`, so the end-to-end enforcement and data-contract tests run on every change instead of being skipped.
 
 ### Fixed
 - The default `SMART_SCOPE` lacked `AllergyIntolerance`, so the default context bundle's allergy search could be refused by the EHR.
