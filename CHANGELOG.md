@@ -22,6 +22,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Searches report truncation (a Bundle `next` link).
 - `docs/fhir-data-contract.md`: the full contract. Use cases 7a and 7b.
 
+### Changed — CI
+- CI installs the AI Kill Switch Protocol from `main`, so the end-to-end enforcement and data-contract tests run on every change instead of being skipped.
+
 ### Fixed
 - The default `SMART_SCOPE` lacked `AllergyIntolerance`, so the default context bundle's allergy search could be refused by the EHR.
 - Package version was still 0.1.0; the server now reports the package version unless `MCP_SERVER_VERSION` is set.

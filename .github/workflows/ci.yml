@@ -22,5 +22,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+      - name: Install the AI Kill Switch Protocol (for the end-to-end enforcement tests)
+        run: |
+          pip install "ai-killswitch-protocol @ git+https://github.com/jsfaulkner86/ai-killswitch-protocol@main"
+          # Fail here, not by silently skipping the AKSP tests, if the import breaks.
+          python -c "from integrations.scope_guard import ScopeGuard; ScopeGuard.permits; ScopeGuard.record_incomplete_inputs"
       - name: Run tests (all external calls are mocked; no keys needed)
         run: python -m pytest -q
