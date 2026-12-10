@@ -168,7 +168,7 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 
 **Situation.** An agent needs a resource type or search parameter the standard tools do not cover.
 
-**What EHR-MCP does.** `search_fhir` runs a FHIR R4 search for any supported resource type (`Patient`, `Observation`, `Condition`, `MedicationRequest`, `Encounter`, `DiagnosticReport`, `Procedure`, `AllergyIntolerance`, `Coverage`, `Claim`). Under enforcement, the agent must still be permitted to read that resource type.
+**What EHR-MCP does.** `search_fhir` runs a FHIR R4 search for any supported resource type (`Patient`, `Observation`, `Condition`, `MedicationRequest`, `Encounter`, `DiagnosticReport`, `Procedure`, `AllergyIntolerance`, `Coverage`, `Claim`). Under enforcement, the agent must still be permitted to read that resource type. Every search is for one patient: `patient_id` is required, and `additional_params` cannot set or override `patient`, `subject`, `encounter` or `_count`, use chained parameters, or use `_include`, `_revinclude`, `_has` or other parameters that return other resource types. So a search the gate approved for one type cannot become a population query or pull in types the agent may not read. Rules: `ehr_mcp/search_policy.py`.
 
 **Watch for.** Results are raw FHIR. In production, route them through [`healthcare-compliance-guardrail`](https://github.com/jsfaulkner86/healthcare-compliance-guardrail) before they reach a model.
 

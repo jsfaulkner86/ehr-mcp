@@ -18,9 +18,11 @@ Design principles:
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, List, Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from ehr_mcp.search_policy import check_additional_params
 
 
 # ---------------------------------------------------------------------------
@@ -46,22 +48,22 @@ class FHIRResourceType(str, Enum):
 
 class CodingEntry(BaseModel):
     """A single entry in a FHIR CodeableConcept.coding array."""
-    system: Optional[str] = None
-    code: Optional[str] = None
-    display: Optional[str] = None
+    system: str | None = None
+    code: str | None = None
+    display: str | None = None
 
 
 class CodeableConcept(BaseModel):
     """FHIR CodeableConcept with resolved display_text."""
-    text: Optional[str] = None
-    coding: List[CodingEntry] = Field(default_factory=list)
-    display_text: Optional[str] = Field(
+    text: str | None = None
+    coding: list[CodingEntry] = Field(default_factory=list)
+    display_text: str | None = Field(
         None,
         description="Resolved display: code.text → coding[0].display → coding[0].code",
     )
 
     @model_validator(mode="after")
-    def resolve_display_text(self) -> "CodeableConcept":
+    def resolve_display_text(self) -> CodeableConcept:
         if self.display_text:
             return self
         if self.text:
@@ -76,31 +78,31 @@ class CodeableConcept(BaseModel):
 
 class Quantity(BaseModel):
     """FHIR Quantity — numeric value with unit."""
-    value: Optional[float] = None
-    unit: Optional[str] = None
-    system: Optional[str] = None
-    code: Optional[str] = None
+    value: float | None = None
+    unit: str | None = None
+    system: str | None = None
+    code: str | None = None
 
 
 class ReferenceRange(BaseModel):
     """FHIR Observation.referenceRange entry."""
-    low: Optional[Quantity] = None
-    high: Optional[Quantity] = None
-    text: Optional[str] = None
+    low: Quantity | None = None
+    high: Quantity | None = None
+    text: str | None = None
 
 
 class HumanName(BaseModel):
     """FHIR HumanName — patient or practitioner name."""
-    use: Optional[str] = None
-    text: Optional[str] = None
-    family: Optional[str] = None
-    given: List[str] = Field(default_factory=list)
-    prefix: List[str] = Field(default_factory=list)
-    suffix: List[str] = Field(default_factory=list)
-    display_name: Optional[str] = None
+    use: str | None = None
+    text: str | None = None
+    family: str | None = None
+    given: list[str] = Field(default_factory=list)
+    prefix: list[str] = Field(default_factory=list)
+    suffix: list[str] = Field(default_factory=list)
+    display_name: str | None = None
 
     @model_validator(mode="after")
-    def resolve_display_name(self) -> "HumanName":
+    def resolve_display_name(self) -> HumanName:
         if self.display_name:
             return self
         if self.text:
@@ -113,37 +115,37 @@ class HumanName(BaseModel):
 
 class ContactPoint(BaseModel):
     """FHIR ContactPoint — phone, email, etc."""
-    system: Optional[str] = None   # phone | fax | email | url
-    value: Optional[str] = None
-    use: Optional[str] = None      # home | work | mobile
+    system: str | None = None   # phone | fax | email | url
+    value: str | None = None
+    use: str | None = None      # home | work | mobile
 
 
 class Address(BaseModel):
     """FHIR Address."""
-    use: Optional[str] = None
-    line: List[str] = Field(default_factory=list)
-    city: Optional[str] = None
-    state: Optional[str] = None
-    postal_code: Optional[str] = Field(None, alias="postalCode")
-    country: Optional[str] = None
+    use: str | None = None
+    line: list[str] = Field(default_factory=list)
+    city: str | None = None
+    state: str | None = None
+    postal_code: str | None = Field(None, alias="postalCode")
+    country: str | None = None
 
     model_config = {"populate_by_name": True}
 
 
 class DosageInstruction(BaseModel):
     """Simplified FHIR DosageInstruction."""
-    text: Optional[str] = None
-    route: Optional[CodeableConcept] = None
-    dose_quantity: Optional[Quantity] = None
-    frequency_text: Optional[str] = None
+    text: str | None = None
+    route: CodeableConcept | None = None
+    dose_quantity: Quantity | None = None
+    frequency_text: str | None = None
 
 
 class ReactionEntry(BaseModel):
     """A single AllergyIntolerance reaction."""
-    substance: Optional[CodeableConcept] = None
-    manifestations: List[CodeableConcept] = Field(default_factory=list)
-    severity: Optional[str] = None   # mild | moderate | severe
-    description: Optional[str] = None
+    substance: CodeableConcept | None = None
+    manifestations: list[CodeableConcept] = Field(default_factory=list)
+    severity: str | None = None   # mild | moderate | severe
+    description: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -158,32 +160,32 @@ class PatientResource(BaseModel):
     identity, demographics, contact, and administrative.
     """
     resource_type: Literal["Patient"] = Field(default="Patient", alias="resourceType")
-    id: Optional[str] = None
-    active: Optional[bool] = None
+    id: str | None = None
+    active: bool | None = None
 
     # Identity
-    name: List[HumanName] = Field(default_factory=list)
-    display_name: Optional[str] = None   # resolved from name[0]
-    birth_date: Optional[str] = Field(None, alias="birthDate")   # FHIR date string: YYYY-MM-DD
-    gender: Optional[str] = None         # male | female | other | unknown
-    deceased_boolean: Optional[bool] = Field(None, alias="deceasedBoolean")
-    deceased_date_time: Optional[str] = Field(None, alias="deceasedDateTime")
+    name: list[HumanName] = Field(default_factory=list)
+    display_name: str | None = None   # resolved from name[0]
+    birth_date: str | None = Field(None, alias="birthDate")   # FHIR date string: YYYY-MM-DD
+    gender: str | None = None         # male | female | other | unknown
+    deceased_boolean: bool | None = Field(None, alias="deceasedBoolean")
+    deceased_date_time: str | None = Field(None, alias="deceasedDateTime")
 
     # Contact
-    telecom: List[ContactPoint] = Field(default_factory=list)
-    address: List[Address] = Field(default_factory=list)
+    telecom: list[ContactPoint] = Field(default_factory=list)
+    address: list[Address] = Field(default_factory=list)
 
     # Administrative
-    marital_status: Optional[CodeableConcept] = Field(None, alias="maritalStatus")
-    language: Optional[str] = None
-    race: Optional[str] = None           # resolved from US Core extension
-    ethnicity: Optional[str] = None      # resolved from US Core extension
+    marital_status: CodeableConcept | None = Field(None, alias="maritalStatus")
+    language: str | None = None
+    race: str | None = None           # resolved from US Core extension
+    ethnicity: str | None = None      # resolved from US Core extension
 
     # Passthrough
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(
         None,
         description="Original FHIR Patient resource for advanced consumers.",
         exclude=True,   # excluded from .model_dump() by default
@@ -192,13 +194,13 @@ class PatientResource(BaseModel):
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_display_name(self) -> "PatientResource":
+    def resolve_display_name(self) -> PatientResource:
         if not self.display_name and self.name:
             self.display_name = self.name[0].display_name
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "PatientResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> PatientResource:
         """Construct from a raw FHIR Patient resource dict."""
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
@@ -224,42 +226,42 @@ class ConditionResource(BaseModel):
     Used by triage agents, risk scoring agents, prior auth agents.
     """
     resource_type: Literal["Condition"] = Field(default="Condition", alias="resourceType")
-    id: Optional[str] = None
+    id: str | None = None
 
     # Core clinical fields
-    code: Optional[CodeableConcept] = None
-    display_text: Optional[str] = None   # resolved shortcut: condition name for agents
-    icd10_code: Optional[str] = None     # resolved from code.coding where system = ICD-10
-    snomed_code: Optional[str] = None    # resolved from code.coding where system = SNOMED
+    code: CodeableConcept | None = None
+    display_text: str | None = None   # resolved shortcut: condition name for agents
+    icd10_code: str | None = None     # resolved from code.coding where system = ICD-10
+    snomed_code: str | None = None    # resolved from code.coding where system = SNOMED
 
     # Status
-    clinical_status: Optional[CodeableConcept] = Field(None, alias="clinicalStatus")
-    verification_status: Optional[CodeableConcept] = Field(None, alias="verificationStatus")
-    is_active: Optional[bool] = None     # resolved: clinicalStatus.code == "active"
+    clinical_status: CodeableConcept | None = Field(None, alias="clinicalStatus")
+    verification_status: CodeableConcept | None = Field(None, alias="verificationStatus")
+    is_active: bool | None = None     # resolved: clinicalStatus.code == "active"
 
     # Categorization
-    category: List[CodeableConcept] = Field(default_factory=list)
-    severity: Optional[CodeableConcept] = None
+    category: list[CodeableConcept] = Field(default_factory=list)
+    severity: CodeableConcept | None = None
 
     # Timing
-    onset_date_time: Optional[str] = Field(None, alias="onsetDateTime")
-    onset_period_start: Optional[str] = None
-    abatement_date_time: Optional[str] = Field(None, alias="abatementDateTime")
-    recorded_date: Optional[str] = Field(None, alias="recordedDate")
+    onset_date_time: str | None = Field(None, alias="onsetDateTime")
+    onset_period_start: str | None = None
+    abatement_date_time: str | None = Field(None, alias="abatementDateTime")
+    recorded_date: str | None = Field(None, alias="recordedDate")
 
     # Context
-    encounter_id: Optional[str] = None   # resolved from encounter.reference
-    subject_id: Optional[str] = None     # resolved from subject.reference
+    encounter_id: str | None = None   # resolved from encounter.reference
+    subject_id: str | None = None     # resolved from subject.reference
 
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_derived_fields(self) -> "ConditionResource":
+    def resolve_derived_fields(self) -> ConditionResource:
         if self.code and not self.display_text:
             self.display_text = self.code.display_text
         if self.clinical_status and not self.is_active:
@@ -271,7 +273,7 @@ class ConditionResource(BaseModel):
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "ConditionResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> ConditionResource:
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
         # Resolve ICD-10 and SNOMED codes from coding array
@@ -301,47 +303,47 @@ class MedicationResource(BaseModel):
     resource_type: Literal["MedicationRequest"] = Field(
         default="MedicationRequest", alias="resourceType"
     )
-    id: Optional[str] = None
+    id: str | None = None
 
     # Medication identity
-    medication_code: Optional[CodeableConcept] = Field(
+    medication_code: CodeableConcept | None = Field(
         None, alias="medicationCodeableConcept"
     )
-    display_text: Optional[str] = None   # resolved shortcut: drug name for agents
-    rxnorm_code: Optional[str] = None    # resolved from coding where system = RxNorm
+    display_text: str | None = None   # resolved shortcut: drug name for agents
+    rxnorm_code: str | None = None    # resolved from coding where system = RxNorm
 
     # Status
-    status: Optional[str] = None   # active | on-hold | cancelled | completed | stopped
-    intent: Optional[str] = None   # proposal | plan | order | original-order
+    status: str | None = None   # active | on-hold | cancelled | completed | stopped
+    intent: str | None = None   # proposal | plan | order | original-order
 
     # Dosage
-    dosage_instruction: List[DosageInstruction] = Field(
+    dosage_instruction: list[DosageInstruction] = Field(
         default_factory=list, alias="dosageInstruction"
     )
-    dosage_text: Optional[str] = None   # resolved from dosageInstruction[0].text
+    dosage_text: str | None = None   # resolved from dosageInstruction[0].text
 
     # Prescriber
-    requester_id: Optional[str] = None   # resolved from requester.reference
-    requester_display: Optional[str] = None
+    requester_id: str | None = None   # resolved from requester.reference
+    requester_display: str | None = None
 
     # Context
-    authored_on: Optional[str] = Field(None, alias="authoredOn")
-    subject_id: Optional[str] = None
-    encounter_id: Optional[str] = None
+    authored_on: str | None = Field(None, alias="authoredOn")
+    subject_id: str | None = None
+    encounter_id: str | None = None
 
     # Supply
-    days_supply: Optional[int] = None
-    quantity: Optional[Quantity] = None
+    days_supply: int | None = None
+    quantity: Quantity | None = None
 
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_derived_fields(self) -> "MedicationResource":
+    def resolve_derived_fields(self) -> MedicationResource:
         if self.medication_code and not self.display_text:
             self.display_text = self.medication_code.display_text
         if self.dosage_instruction and not self.dosage_text:
@@ -349,7 +351,7 @@ class MedicationResource(BaseModel):
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "MedicationResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> MedicationResource:
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
         # RxNorm code
@@ -382,41 +384,41 @@ class AllergyResource(BaseModel):
     resource_type: Literal["AllergyIntolerance"] = Field(
         default="AllergyIntolerance", alias="resourceType"
     )
-    id: Optional[str] = None
+    id: str | None = None
 
     # Substance
-    code: Optional[CodeableConcept] = None
-    display_text: Optional[str] = None   # resolved shortcut: allergen name
+    code: CodeableConcept | None = None
+    display_text: str | None = None   # resolved shortcut: allergen name
 
     # Classification
-    clinical_status: Optional[CodeableConcept] = Field(None, alias="clinicalStatus")
-    verification_status: Optional[CodeableConcept] = Field(None, alias="verificationStatus")
-    allergy_type: Optional[str] = Field(
+    clinical_status: CodeableConcept | None = Field(None, alias="clinicalStatus")
+    verification_status: CodeableConcept | None = Field(None, alias="verificationStatus")
+    allergy_type: str | None = Field(
         None, alias="type"
     )   # allergy | intolerance
-    category: List[str] = Field(
+    category: list[str] = Field(
         default_factory=list
     )   # food | medication | environment | biologic
-    criticality: Optional[str] = None   # low | high | unable-to-assess
+    criticality: str | None = None   # low | high | unable-to-assess
 
     # Reactions
-    reaction: List[ReactionEntry] = Field(default_factory=list)
-    highest_severity: Optional[str] = None   # resolved from reactions
+    reaction: list[ReactionEntry] = Field(default_factory=list)
+    highest_severity: str | None = None   # resolved from reactions
 
     # Timing
-    onset_date_time: Optional[str] = Field(None, alias="onsetDateTime")
-    recorded_date: Optional[str] = Field(None, alias="recordedDate")
+    onset_date_time: str | None = Field(None, alias="onsetDateTime")
+    recorded_date: str | None = Field(None, alias="recordedDate")
 
-    subject_id: Optional[str] = None
+    subject_id: str | None = None
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_derived_fields(self) -> "AllergyResource":
+    def resolve_derived_fields(self) -> AllergyResource:
         if self.code and not self.display_text:
             self.display_text = self.code.display_text
         if self.reaction and not self.highest_severity:
@@ -430,7 +432,7 @@ class AllergyResource(BaseModel):
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "AllergyResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> AllergyResource:
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
         subj = raw.get("patient", {}).get("reference", "")
@@ -442,19 +444,19 @@ class AllergyResource(BaseModel):
 class ObservationComponent(BaseModel):
     """One component of a panel Observation (e.g. systolic BP within a BP panel)."""
 
-    code: Optional[CodeableConcept] = None
-    loinc_code: Optional[str] = None   # resolved from code.coding where system = LOINC
-    value_quantity: Optional[Quantity] = Field(None, alias="valueQuantity")
-    value_string: Optional[str] = Field(None, alias="valueString")
-    value_codeable_concept: Optional[CodeableConcept] = Field(
+    code: CodeableConcept | None = None
+    loinc_code: str | None = None   # resolved from code.coding where system = LOINC
+    value_quantity: Quantity | None = Field(None, alias="valueQuantity")
+    value_string: str | None = Field(None, alias="valueString")
+    value_codeable_concept: CodeableConcept | None = Field(
         None, alias="valueCodeableConcept"
     )
-    data_absent_reason: Optional[CodeableConcept] = Field(None, alias="dataAbsentReason")
+    data_absent_reason: CodeableConcept | None = Field(None, alias="dataAbsentReason")
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_loinc(self) -> "ObservationComponent":
+    def resolve_loinc(self) -> ObservationComponent:
         if self.code and not self.loinc_code:
             for coding in self.code.coding:
                 if coding.system and "loinc" in coding.system.lower():
@@ -480,58 +482,58 @@ class ObservationResource(BaseModel):
     and reference ranges. Used by risk scoring and triage agents.
     """
     resource_type: Literal["Observation"] = Field(default="Observation", alias="resourceType")
-    id: Optional[str] = None
+    id: str | None = None
 
     # Identity
-    code: Optional[CodeableConcept] = None
-    display_text: Optional[str] = None   # resolved shortcut: test/vital name
-    loinc_code: Optional[str] = None     # resolved from code.coding where system = LOINC
+    code: CodeableConcept | None = None
+    display_text: str | None = None   # resolved shortcut: test/vital name
+    loinc_code: str | None = None     # resolved from code.coding where system = LOINC
 
     # Status
-    status: Optional[str] = None   # final | preliminary | amended | corrected | cancelled
+    status: str | None = None   # final | preliminary | amended | corrected | cancelled
 
     # Category
-    category: List[CodeableConcept] = Field(default_factory=list)
-    observation_category: Optional[str] = None   # laboratory | vital-signs | social-history
+    category: list[CodeableConcept] = Field(default_factory=list)
+    observation_category: str | None = None   # laboratory | vital-signs | social-history
 
     # Value
-    value_quantity: Optional[Quantity] = Field(None, alias="valueQuantity")
-    value_string: Optional[str] = Field(None, alias="valueString")
-    value_codeable_concept: Optional[CodeableConcept] = Field(
+    value_quantity: Quantity | None = Field(None, alias="valueQuantity")
+    value_string: str | None = Field(None, alias="valueString")
+    value_codeable_concept: CodeableConcept | None = Field(
         None, alias="valueCodeableConcept"
     )
-    value_display: Optional[str] = None   # resolved: human-readable value + unit
-    data_absent_reason: Optional[CodeableConcept] = Field(
+    value_display: str | None = None   # resolved: human-readable value + unit
+    data_absent_reason: CodeableConcept | None = Field(
         None, alias="dataAbsentReason"
     )   # why there is no value (US Core: value or dataAbsentReason)
-    component: List["ObservationComponent"] = Field(
+    component: list[ObservationComponent] = Field(
         default_factory=list
     )   # panels, e.g. blood pressure 85354-9 carries systolic 8480-6 and diastolic 8462-4
 
     # Reference range
-    reference_range: List[ReferenceRange] = Field(
+    reference_range: list[ReferenceRange] = Field(
         default_factory=list, alias="referenceRange"
     )
-    interpretation: Optional[CodeableConcept] = None   # N | H | L | A etc.
+    interpretation: CodeableConcept | None = None   # N | H | L | A etc.
 
     # Timing
-    effective_date_time: Optional[str] = Field(None, alias="effectiveDateTime")
-    issued: Optional[str] = None
+    effective_date_time: str | None = Field(None, alias="effectiveDateTime")
+    issued: str | None = None
 
     # Context
-    subject_id: Optional[str] = None
-    encounter_id: Optional[str] = None
-    performer_display: Optional[str] = None
+    subject_id: str | None = None
+    encounter_id: str | None = None
+    performer_display: str | None = None
 
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_derived_fields(self) -> "ObservationResource":
+    def resolve_derived_fields(self) -> ObservationResource:
         if self.code and not self.display_text:
             self.display_text = self.code.display_text
         if self.value_quantity and not self.value_display:
@@ -551,7 +553,7 @@ class ObservationResource(BaseModel):
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "ObservationResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> ObservationResource:
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
         for coding in raw.get("code", {}).get("coding", []):
@@ -577,46 +579,46 @@ class EncounterResource(BaseModel):
     Used by triage agents and context-building workflows.
     """
     resource_type: Literal["Encounter"] = Field(default="Encounter", alias="resourceType")
-    id: Optional[str] = None
+    id: str | None = None
 
     # Status
-    status: Optional[str] = None   # planned | in-progress | finished | cancelled
+    status: str | None = None   # planned | in-progress | finished | cancelled
 
     # Classification
-    encounter_class: Optional[CodingEntry] = Field(
+    encounter_class: CodingEntry | None = Field(
         None, alias="class"
     )   # AMB | IMP | EMER | HH etc.
-    encounter_class_display: Optional[str] = None
-    encounter_type: List[CodeableConcept] = Field(default_factory=list, alias="type")
-    display_text: Optional[str] = None   # resolved: encounter type name
+    encounter_class_display: str | None = None
+    encounter_type: list[CodeableConcept] = Field(default_factory=list, alias="type")
+    display_text: str | None = None   # resolved: encounter type name
 
     # Service
-    service_type: Optional[CodeableConcept] = Field(None, alias="serviceType")
-    priority: Optional[CodeableConcept] = None
-    reason_code: List[CodeableConcept] = Field(default_factory=list, alias="reasonCode")
+    service_type: CodeableConcept | None = Field(None, alias="serviceType")
+    priority: CodeableConcept | None = None
+    reason_code: list[CodeableConcept] = Field(default_factory=list, alias="reasonCode")
 
     # Timing
-    period_start: Optional[str] = None   # resolved from period.start
-    period_end: Optional[str] = None     # resolved from period.end
-    length_minutes: Optional[int] = None
+    period_start: str | None = None   # resolved from period.start
+    period_end: str | None = None     # resolved from period.end
+    length_minutes: int | None = None
 
     # Location
-    location_display: Optional[str] = None   # resolved from location[0].location.display
-    service_provider_display: Optional[str] = None
+    location_display: str | None = None   # resolved from location[0].location.display
+    service_provider_display: str | None = None
 
     # Participants
-    practitioner_display: Optional[str] = None   # resolved from participant[0]
+    practitioner_display: str | None = None   # resolved from participant[0]
 
-    subject_id: Optional[str] = None
+    subject_id: str | None = None
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_derived_fields(self) -> "EncounterResource":
+    def resolve_derived_fields(self) -> EncounterResource:
         if self.encounter_class and not self.encounter_class_display:
             self.encounter_class_display = (
                 self.encounter_class.display or self.encounter_class.code
@@ -626,7 +628,7 @@ class EncounterResource(BaseModel):
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "EncounterResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> EncounterResource:
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
         # Period
@@ -670,52 +672,52 @@ class DiagnosticReportResource(BaseModel):
     resource_type: Literal["DiagnosticReport"] = Field(
         default="DiagnosticReport", alias="resourceType"
     )
-    id: Optional[str] = None
+    id: str | None = None
 
     # Identity
-    code: Optional[CodeableConcept] = None
-    display_text: Optional[str] = None
+    code: CodeableConcept | None = None
+    display_text: str | None = None
 
     # Status
-    status: Optional[str] = None   # registered | partial | final | amended | corrected
+    status: str | None = None   # registered | partial | final | amended | corrected
 
     # Category
-    category: List[CodeableConcept] = Field(default_factory=list)
-    report_category: Optional[str] = None   # resolved: LAB | RAD | PATH
+    category: list[CodeableConcept] = Field(default_factory=list)
+    report_category: str | None = None   # resolved: LAB | RAD | PATH
 
     # Timing
-    effective_date_time: Optional[str] = Field(None, alias="effectiveDateTime")
-    issued: Optional[str] = None
+    effective_date_time: str | None = Field(None, alias="effectiveDateTime")
+    issued: str | None = None
 
     # Content
-    conclusion: Optional[str] = None
-    conclusion_code: List[CodeableConcept] = Field(
+    conclusion: str | None = None
+    conclusion_code: list[CodeableConcept] = Field(
         default_factory=list, alias="conclusionCode"
     )
-    presented_form_titles: List[str] = Field(
+    presented_form_titles: list[str] = Field(
         default_factory=list
     )   # resolved from presentedForm[].title
 
     # Performers
-    performer_display: Optional[str] = None
-    results_interpreter_display: Optional[str] = None
+    performer_display: str | None = None
+    results_interpreter_display: str | None = None
 
     # Linked observations
-    result_ids: List[str] = Field(
+    result_ids: list[str] = Field(
         default_factory=list
     )   # resolved from result[].reference
 
-    subject_id: Optional[str] = None
-    encounter_id: Optional[str] = None
+    subject_id: str | None = None
+    encounter_id: str | None = None
     # Data contract (ehr_mcp/contract.py): required fields this record lacks.
     # Empty means complete. Never filled with defaults.
-    missing_required: List[str] = Field(default_factory=list)
-    raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
+    missing_required: list[str] = Field(default_factory=list)
+    raw_fhir: dict[str, Any] | None = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
 
     @model_validator(mode="after")
-    def resolve_derived_fields(self) -> "DiagnosticReportResource":
+    def resolve_derived_fields(self) -> DiagnosticReportResource:
         if self.code and not self.display_text:
             self.display_text = self.code.display_text
         if self.category and not self.report_category:
@@ -727,7 +729,7 @@ class DiagnosticReportResource(BaseModel):
         return self
 
     @classmethod
-    def from_fhir(cls, raw: dict[str, Any]) -> "DiagnosticReportResource":
+    def from_fhir(cls, raw: dict[str, Any]) -> DiagnosticReportResource:
         instance = cls.model_validate(raw)
         object.__setattr__(instance, "raw_fhir", raw)
         # Performers
@@ -782,15 +784,15 @@ class SectionInfo(BaseModel):
     truncated: bool = False           # the EHR had more records than were fetched
     # Searches within the section that failed or were cut short, e.g. "vital-signs"
     # or "code:8480-6" (a targeted search for a required input).
-    failed_parts: List[str] = Field(default_factory=list)
-    truncated_parts: List[str] = Field(default_factory=list)
-    error_type: Optional[str] = None  # exception class only; never message text
+    failed_parts: list[str] = Field(default_factory=list)
+    truncated_parts: list[str] = Field(default_factory=list)
+    error_type: str | None = None  # exception class only; never message text
 
 
 class MissingInput(BaseModel):
     id: str            # the input ID declared for the agent, e.g. "systolic_bp"
     resource: str
-    loinc: Optional[str] = None
+    loinc: str | None = None
     reason: str        # see contract.MISSING_REASONS
 
 
@@ -799,9 +801,9 @@ class Completeness(BaseModel):
 
     complete: bool = True
     required_inputs_checked: int = 0
-    missing_inputs: List[MissingInput] = Field(default_factory=list)
+    missing_inputs: list[MissingInput] = Field(default_factory=list)
     agent_must_abstain: bool = False
-    audit_event_id: Optional[str] = None   # AKSP INPUT_INCOMPLETE record, when enforced
+    audit_event_id: str | None = None   # AKSP INPUT_INCOMPLETE record, when enforced
 
 
 # ---------------------------------------------------------------------------
@@ -824,18 +826,18 @@ class ClinicalContextBundle(BaseModel):
     """
     schema_version: str = Field(default=BUNDLE_SCHEMA_VERSION)
     patient_id: str
-    patient: Optional[PatientResource] = None
-    conditions: List[ConditionResource] = Field(default_factory=list)
-    medications: List[MedicationResource] = Field(default_factory=list)
-    allergies: List[AllergyResource] = Field(default_factory=list)
-    observations: List[ObservationResource] = Field(default_factory=list)
-    encounters: List[EncounterResource] = Field(default_factory=list)
-    diagnostic_reports: List[DiagnosticReportResource] = Field(default_factory=list)
+    patient: PatientResource | None = None
+    conditions: list[ConditionResource] = Field(default_factory=list)
+    medications: list[MedicationResource] = Field(default_factory=list)
+    allergies: list[AllergyResource] = Field(default_factory=list)
+    observations: list[ObservationResource] = Field(default_factory=list)
+    encounters: list[EncounterResource] = Field(default_factory=list)
+    diagnostic_reports: list[DiagnosticReportResource] = Field(default_factory=list)
 
     # Metadata
-    vendor: Optional[str] = Field(None, description="EHR vendor detected from FHIR /metadata")
+    vendor: str | None = Field(None, description="EHR vendor detected from FHIR /metadata")
     fhir_version: str = Field(default="R4")
-    bundle_generated_at: Optional[str] = Field(
+    bundle_generated_at: str | None = Field(
         None,
         description="ISO 8601 timestamp of when this bundle was assembled",
     )
@@ -849,7 +851,7 @@ class ClinicalContextBundle(BaseModel):
     completeness: Completeness = Field(default_factory=lambda: Completeness())
 
     @model_validator(mode="after")
-    def compute_counts(self) -> "ClinicalContextBundle":
+    def compute_counts(self) -> ClinicalContextBundle:
         self.active_condition_count = sum(
             1 for c in self.conditions if c.is_active
         )
@@ -865,7 +867,7 @@ class ClinicalContextBundle(BaseModel):
 
 class PatientContextRequest(BaseModel):
     patient_id: str = Field(..., description="FHIR Patient resource ID")
-    include_resources: List[FHIRResourceType] = Field(
+    include_resources: list[FHIRResourceType] = Field(
         default=[
             FHIRResourceType.PATIENT,
             FHIRResourceType.CONDITION,
@@ -874,22 +876,45 @@ class PatientContextRequest(BaseModel):
         ],
         description="Which FHIR resources to bundle into context",
     )
-    encounter_id: Optional[str] = Field(
+    encounter_id: str | None = Field(
         None, description="Scope context to a specific encounter"
     )
 
 
 class ResourceSearchParams(BaseModel):
+    """
+    One FHIR search: one resource type for one patient. additional_params must
+    pass the search policy (ehr_mcp/search_policy.py): no _include/_revinclude,
+    no chaining, and no override of patient, encounter or _count.
+    """
+
     resource_type: FHIRResourceType
-    patient_id: Optional[str] = None
-    encounter_id: Optional[str] = None
-    count: int = Field(default=10, le=100)
-    additional_params: Optional[dict] = None
+    patient_id: str = Field(min_length=1, max_length=64)
+    encounter_id: str | None = Field(None, min_length=1, max_length=64)
+    count: int = Field(default=10, ge=1, le=100)
+    additional_params: dict[str, Any] | None = None
+
+    @field_validator("additional_params", mode="before")
+    @classmethod
+    def _apply_search_policy(cls, value: Any) -> dict[str, Any] | None:
+        return check_additional_params(value) or None
+
+    @model_validator(mode="after")
+    def _patient_id_is_fixed(self) -> ResourceSearchParams:
+        if (
+            self.resource_type == FHIRResourceType.PATIENT
+            and self.additional_params
+            and any(k.split(":", 1)[0] == "_id" for k in self.additional_params)
+        ):
+            raise ValueError(
+                "Search parameter '_id' is set from patient_id on Patient searches"
+            )
+        return self
 
 
 class MCPToolResult(BaseModel):
     success: bool
-    data: Optional[dict | list] = None
-    error: Optional[str] = None
-    vendor: Optional[str] = None
-    fhir_base_url: Optional[str] = None
+    data: dict | list | None = None
+    error: str | None = None
+    vendor: str | None = None
+    fhir_base_url: str | None = None

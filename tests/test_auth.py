@@ -107,3 +107,22 @@ class TestSMARTBackendAuth:
             await auth.get_token()
 
         assert auth._token_expires_at >= before + 1800 - 5  # 5s tolerance
+
+
+class TestConfigurationErrors:
+    """Missing settings fail with a message naming the setting, before any request."""
+
+    @pytest.mark.parametrize("missing,message", [
+        ("token_url", "SMART_TOKEN_URL"),
+        ("client_id", "SMART_CLIENT_ID"),
+        ("_private_key", "private key"),
+    ])
+    async def test_names_missing_setting(self, missing, message):
+        from ehr_mcp.auth import ConfigurationError, SMARTBackendAuth
+
+        auth = SMARTBackendAuth.__new__(SMARTBackendAuth)
+        auth.token_url, auth.client_id, auth._private_key = "https://t", "cid", "key"
+        auth.scope, auth._token, auth._token_expires_at = "system/Patient.read", None, 0
+        setattr(auth, missing, None)
+        with pytest.raises(ConfigurationError, match=message):
+            await auth.get_token()

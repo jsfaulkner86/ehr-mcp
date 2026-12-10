@@ -15,7 +15,6 @@ Authentication is handled by SMARTBackendAuth.
 
 import os
 import logging
-from typing import Optional
 
 from urllib.parse import urljoin, urlparse
 
@@ -72,14 +71,14 @@ class FHIRClient:
 
     def __init__(
         self,
-        fhir_base_url: Optional[str] = None,
-        auth: Optional[SMARTBackendAuth] = None,
-        scope: Optional[str] = None,
+        fhir_base_url: str | None = None,
+        auth: SMARTBackendAuth | None = None,
+        scope: str | None = None,
     ):
         """scope: SMART scopes to request; see ehr_mcp/smart_scopes.py for per-agent scopes."""
-        self.fhir_base_url = (fhir_base_url or os.getenv("FHIR_BASE_URL", "")).rstrip("/")
+        self.fhir_base_url = (fhir_base_url or os.getenv("FHIR_BASE_URL") or "").rstrip("/")
         self.auth = auth or SMARTBackendAuth(scope=scope)
-        self._vendor: Optional[str] = None
+        self._vendor: str | None = None
 
     async def _get_headers(self) -> dict:
         token = await self.auth.get_token()
@@ -113,6 +112,8 @@ class FHIRClient:
             logger.warning(f"Vendor detection failed: {e}")
             self._vendor = "Unknown"
 
+        if self._vendor is None:  # metadata answered, but not 200
+            self._vendor = "Unknown"
         logger.info(f"EHR vendor detected: {self._vendor}")
         return self._vendor
 
@@ -124,7 +125,8 @@ class FHIRClient:
         async with httpx.AsyncClient() as client:
             response = await client.get(url, headers=headers, timeout=30)
             response.raise_for_status()
-            return response.json()
+            resource: dict = response.json()
+            return resource
 
     async def search_resources(
         self, params: ResourceSearchParams, max_pages: int = 1
@@ -135,17 +137,19 @@ class FHIRClient:
         result truncated, at the page limit or if a next link points to another
         host: the bearer token is only ever sent to the configured FHIR server.
         """
-        search_params = {"_count": str(params.count)}
-
-        if params.patient_id:
+        # additional_params first: the tool-owned parameters below always win.
+        # The search policy (ehr_mcp/search_policy.py) already refuses overrides.
+        search_params: dict = dict(params.additional_params or {})
+        search_params["_count"] = str(params.count)
+        if params.resource_type == FHIRResourceType.PATIENT:
+            search_params["_id"] = params.patient_id  # Patient has no "patient" parameter
+        else:
             search_params["patient"] = params.patient_id
         if params.encounter_id:
             search_params["encounter"] = params.encounter_id
-        if params.additional_params:
-            search_params.update(params.additional_params)
 
-        url: Optional[str] = f"{self.fhir_base_url}/{params.resource_type.value}"
-        query: Optional[dict] = search_params
+        url: str | None = f"{self.fhir_base_url}/{params.resource_type.value}"
+        query: dict | None = search_params
         results = SearchResults()
         seen: set[str] = set()
 
@@ -167,7 +171,7 @@ class FHIRClient:
 
         return results
 
-    def _next_page(self, bundle: dict, seen: set[str]) -> Optional[str]:
+    def _next_page(self, bundle: dict, seen: set[str]) -> str | None:
         """The next page URL if safe to follow, else None. Never logs the URL: it holds PHI."""
         link = next(
             (lk.get("url") for lk in bundle.get("link", []) if lk.get("relation") == "next"), None
@@ -183,7 +187,7 @@ class FHIRClient:
             logger.warning("FHIR next link repeats a page already fetched; paging stopped")
             return None
         seen.add(resolved)
-        return resolved
+        return str(resolved)
 
     async def get_patient(self, patient_id: str) -> dict:
         return await self.get_resource("Patient", patient_id)

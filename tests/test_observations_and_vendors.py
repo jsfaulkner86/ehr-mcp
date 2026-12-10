@@ -251,3 +251,14 @@ class TestVendorDetection:
     )
     def test_identify_vendor(self, publisher, software, url, expected):
         assert identify_vendor(publisher, software, url) == expected
+
+
+async def test_detect_vendor_non_200_is_unknown_not_none():
+    from ehr_mcp.fhir_client import FHIRClient
+
+    client = FHIRClient.__new__(FHIRClient)
+    client.fhir_base_url, client._vendor = "https://fhir.example.org", None
+    http = AsyncMock()
+    http.__aenter__.return_value.get = AsyncMock(return_value=MagicMock(status_code=503))
+    with patch("ehr_mcp.fhir_client.httpx.AsyncClient", return_value=http):
+        assert await client.detect_vendor() == "Unknown"

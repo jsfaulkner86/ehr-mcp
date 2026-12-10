@@ -12,7 +12,23 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Added
 - **Paging.** Context assembly follows the EHR's Bundle next-page links, up to `EHR_MCP_CONTEXT_MAX_PAGES` pages per search (default 10). A section still cut short is flagged `truncated`. Next links to another host, scheme or port are never followed, so the bearer token is only sent to the configured FHIR server; a repeated link stops paging. Single-resource tools still return the first page.
 
+### Fixed — PHI
+- **Patient IDs no longer reach the logs or error messages.** A failed tool call logged and returned `str(e)`; for a FHIR error that is the request URL, including `?patient=<id>`. Errors now give the HTTP status ("FHIR server returned HTTP 403 Forbidden"), "FHIR request timed out", the argument at fault, or the error type. Validation errors no longer echo input values.
+
+### Fixed — security
+- **`search_fhir` stays inside what the AT-006 gate approved.** The gate approves a search by resource type, but `additional_params` could drop or change the patient, raise `_count` past 100, chain through references, or add `_include`/`_revinclude`/`_has` to return other resource types. Now every search is for one patient (`patient_id` is required) and those parameters are refused before any FHIR request (`ehr_mcp/search_policy.py`). **Breaking:** `search_fhir` calls without `patient_id`, or with refused parameters, now fail.
+- `search_fhir` on `Patient` searches by `_id` (Patient has no `patient` search parameter).
+
+### Changed — tool output
+- **Tool results are JSON.** They were Python reprs (single quotes, `None`, `True`) that agents could not parse reliably. Same content and shape; bundles use ISO 8601 strings for dates. **Breaking** for any client that parsed the repr.
+
+### Fixed
+- The server reported the MCP SDK's version as its own; it now reports the EHR-MCP package version (or `MCP_SERVER_VERSION`). `.mcp.json` no longer pins `MCP_SERVER_VERSION` to 0.1.0.
+- Missing `SMART_TOKEN_URL`, `SMART_CLIENT_ID` or private key now fail with an error naming the setting, instead of a type error inside the JWT library.
+- Vendor detection returned `None` when the server's metadata endpoint answered with an error status; it now returns "Unknown".
+
 ### Changed — CI
+- CI runs ruff (over the package, tests and examples) and mypy (with the pydantic plugin) as a separate job; `make check` runs the same locally. The existing code was brought to zero findings, mostly mechanical type-annotation modernization.
 - CI installs the AI Kill Switch Protocol from `main`, so the end-to-end enforcement and data-contract tests run on every change instead of being skipped.
 
 ## [0.3.0] — 2026-12-10

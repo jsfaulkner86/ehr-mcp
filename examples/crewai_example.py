@@ -14,7 +14,6 @@ Prerequisites:
   - pip install crewai mcp
 """
 
-import asyncio
 from dotenv import load_dotenv
 
 load_dotenv()

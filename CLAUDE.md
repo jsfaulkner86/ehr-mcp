@@ -54,7 +54,7 @@ Defines all 9 MCP tools exposed to agent frameworks. Uses `mcp.server.Server` wi
 | `get_allergies` | AllergyIntolerance resources |
 | `get_encounters` | Encounter history |
 | `get_diagnostic_reports` | Imaging, pathology reports |
-| `search_fhir` | Raw FHIR search (advanced) |
+| `search_fhir` | Raw FHIR search: one type, one patient (search policy) |
 
 ### `ehr_mcp/auth.py`
 Implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-app-launch/backend-services.html). Generates RS384-signed JWT assertions and exchanges them for Bearer tokens. Handles token caching and refreshes the token 60 seconds before it expires (the JWT assertion itself is valid for 5 minutes). No user login — system-to-system only.
@@ -83,6 +83,9 @@ Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetche
 ### `ehr_mcp/contract.py`
 The data contract (schema 2.0): no silent missing values. `REQUIRED_FIELDS` per resource (US Core based), `check_record()` / `annotate_record()` set `missing_required`, `RequiredInput` (same format as the AKSP registry's `required_inputs`), and `assess_completeness()` builds `bundle.completeness`. Rules are vendor-neutral. Spec: `docs/fhir-data-contract.md`.
 
+### `ehr_mcp/search_policy.py`
+Rules for agent-supplied search parameters (`search_fhir`). Keeps a search to one resource type for one patient: refuses `_include`, `_revinclude`, `_has` and other cross-resource parameters, chained parameters, and overrides of tool-owned parameters. Messages name the parameter, never its value.
+
 ### `ehr_mcp/smart_scopes.py`
 Per-agent SMART scopes under AKSP enforcement: read-only `system/<Type>.read` (or v2 `.rs`) for exactly the types the agent may read. `SMART_SCOPE` may narrow, never widen; the server refuses to start otherwise.
 
@@ -93,7 +96,7 @@ All Pydantic v2 models. This is the data contract layer — do not change field 
 - `ClinicalContextBundle` — the primary output contract (`schema_version` "2.0", `sections`, `completeness`)
 - `SectionStatus`, `SectionInfo`, `MissingInput`, `Completeness` — the no-silent-missing contract
 - `PatientContextRequest` — input validation for `get_patient_context`
-- `ResourceSearchParams` — input for `search_fhir`
+- `ResourceSearchParams` — input for `search_fhir`; `patient_id` required, `additional_params` checked by `ehr_mcp/search_policy.py`
 - `FHIRResourceType` — enum of valid FHIR resource type strings
 - `MCPToolResult` — standardized error/success wrapper
 
@@ -147,7 +150,9 @@ make test
 - **Async-first:** All I/O operations are `async`. Do not introduce synchronous HTTP calls.
 - **Pydantic v2:** All data contracts use `BaseModel`. Use `model_dump()` not `.dict()`.
 - **Config via env:** No hardcoded URLs, credentials, or client IDs anywhere in source.
-- **Error handling:** Every MCP tool call is wrapped in try/except. Failures return `MCPToolResult(success=False, error=str(e))` — never raise unhandled exceptions to the agent.
+- **Error handling:** Every MCP tool call is wrapped in try/except. Failures return `MCPToolResult(success=False, error=_error_message(e))` — never raise unhandled exceptions to the agent. Never use `str(e)` in a result or a log: httpx errors carry the request URL (with the patient ID) and pydantic errors carry input values.
+- **Output:** Tool results are JSON text (`_text()` in `server.py`), never a Python repr.
+- **Checks:** `make check` runs ruff, mypy and the tests, as CI does. Keep all three clean.
 - **Token management:** Never call FHIR endpoints directly without going through `FHIRClient`. Auth is managed internally — don't bypass it.
 - **Vendor normalization:** FHIR quirks are handled inside `fhir_client.py`. Don't add vendor-specific logic in `server.py`.
 
@@ -161,6 +166,7 @@ make test
 - Do **not** add any caching layer that persists PHI to disk
 - Every tool call passes the AI Kill Switch Protocol AT-006 gate (`ehr_mcp/killswitch.py`) at the top of `call_tool`, before any FHIR request. Keep it first. A new tool needs an entry in `TOOL_RESOURCES` or it is denied as out of scope. Never put patient IDs or arguments into a gate action.
 - The `search_fhir` tool returns raw FHIR — route through `healthcare-compliance-guardrail` in production pipelines
+- `search_fhir` is one resource type for one patient. Do not loosen `ehr_mcp/search_policy.py` (no `_include`/`_revinclude`/`_has`, no chaining, no override of `patient`/`subject`/`encounter`/`_count`): the AT-006 gate approves a search by its type only
 - Private key files (`*.pem`) must never be committed — `.gitignore` enforces this
 - All Bearer tokens are in-memory only and expire; do not persist them
 - HIPAA-aligned handling is assumed — add a BAA before connecting to any live EHR endpoint

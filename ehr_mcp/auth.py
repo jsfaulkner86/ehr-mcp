@@ -20,12 +20,15 @@ import time
 import uuid
 import logging
 from pathlib import Path
-from typing import Optional
 
 import jwt
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+class ConfigurationError(RuntimeError):
+    """EHR-MCP is missing a setting. The message names the setting, never a value."""
 
 # Without AKSP enforcement: read access to every resource type get_patient_context
 # can assemble. Under enforcement the scope is derived per agent (smart_scopes.py).
@@ -44,19 +47,19 @@ class SMARTBackendAuth:
 
     def __init__(
         self,
-        token_url: Optional[str] = None,
-        client_id: Optional[str] = None,
-        private_key_path: Optional[str] = None,
-        scope: Optional[str] = None,
+        token_url: str | None = None,
+        client_id: str | None = None,
+        private_key_path: str | None = None,
+        scope: str | None = None,
     ):
         self.token_url = token_url or os.getenv("SMART_TOKEN_URL")
         self.client_id = client_id or os.getenv("SMART_CLIENT_ID")
         self.private_key_path = private_key_path or os.getenv("SMART_PRIVATE_KEY_PATH", "./keys/private_key.pem")
         self.scope = scope or os.getenv("SMART_SCOPE", DEFAULT_SCOPE)
 
-        self._token: Optional[str] = None
+        self._token: str | None = None
         self._token_expires_at: float = 0
-        self._private_key: Optional[str] = None
+        self._private_key: str | None = None
 
         self._load_private_key()
 
@@ -71,18 +74,29 @@ class SMARTBackendAuth:
                 "Generate with: openssl genrsa -out keys/private_key.pem 2048"
             )
 
+    def _require_config(self) -> tuple[str, str]:
+        """The token URL and private key, or ConfigurationError naming what is missing."""
+        if not self.token_url:
+            raise ConfigurationError("SMART_TOKEN_URL is not set")
+        if not self.client_id:
+            raise ConfigurationError("SMART_CLIENT_ID is not set")
+        if not self._private_key:
+            raise ConfigurationError("SMART private key not loaded (SMART_PRIVATE_KEY_PATH)")
+        return self.token_url, self._private_key
+
     def _build_client_assertion(self) -> str:
         """Build a signed JWT for the client_credentials grant."""
+        token_url, private_key = self._require_config()
         now = int(time.time())
         payload = {
             "iss": self.client_id,
             "sub": self.client_id,
-            "aud": self.token_url,
+            "aud": token_url,
             "jti": str(uuid.uuid4()),
             "iat": now,
             "exp": now + 300,  # 5 minute expiry per SMART spec
         }
-        return jwt.encode(payload, self._private_key, algorithm="RS384")
+        return jwt.encode(payload, private_key, algorithm="RS384")
 
     async def get_token(self) -> str:
         """Return a valid bearer token, refreshing if expired."""
@@ -94,7 +108,7 @@ class SMARTBackendAuth:
 
         async with httpx.AsyncClient() as client:
             response = await client.post(
-                self.token_url,
+                self._require_config()[0],
                 data={
                     "grant_type": "client_credentials",
                     "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",

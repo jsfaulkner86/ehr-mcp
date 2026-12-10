@@ -97,6 +97,7 @@ ignore = [
   "E402",   # module-level import not at top — load_dotenv() must precede app imports
   "W291",   # trailing whitespace — handled by black
   "W293",   # whitespace before comment — handled by black
+  "UP042",  # (str, Enum) -> StrEnum changes str()/format() of members; a contract change
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -129,3 +130,4 @@ python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+plugins = ["pydantic.mypy"]

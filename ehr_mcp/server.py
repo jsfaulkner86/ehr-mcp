@@ -19,15 +19,19 @@ Available Tools:
   - search_fhir             : Raw FHIR search (advanced use)
 """
 
-import os
+import json
 import logging
-from typing import Optional
+import os
+from typing import Any
+
+import httpx
+from pydantic import ValidationError
 
 from mcp.server import Server
-from mcp.server.stdio import stdio_server
 from mcp import types
 
 from ehr_mcp import __version__
+from ehr_mcp.auth import ConfigurationError
 from ehr_mcp.fhir_client import FHIRClient
 from ehr_mcp.context_packager import (
     CONTEXT_RESOURCE_TYPES,
@@ -42,6 +46,7 @@ from ehr_mcp.schemas import (
     FHIRResourceType,
     MCPToolResult,
 )
+from ehr_mcp.search_policy import ALLOWED_CONTROL_PARAMS
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +81,50 @@ def _widen_for_inputs(arguments: dict, required: list[RequiredInput]) -> dict:
     return {**arguments, "include_resources": list(dict.fromkeys([*requested, *needed]))}
 
 
+def _text(payload: Any) -> list[types.TextContent]:
+    """Tool output as JSON text, never a Python repr: agents parse it."""
+    if isinstance(payload, MCPToolResult):
+        text = payload.model_dump_json()
+    else:
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+    return [types.TextContent(type="text", text=text)]
+
+
+def _error(message: str) -> list[types.TextContent]:
+    return _text(MCPToolResult(success=False, error=message))
+
+
+def _validation_problems(e: ValidationError) -> str:
+    """Field and reason for each problem; pydantic's str(e) would echo the input values."""
+    return "; ".join(
+        f"{'.'.join(str(p) for p in err['loc']) or 'arguments'}: {err['msg']}"
+        for err in e.errors(include_url=False, include_input=False, include_context=False)
+    )
+
+
+def _error_message(e: Exception) -> str:
+    """
+    A failure described without PHI. FHIR client errors carry the request URL
+    (with the patient ID in its query) and validation errors carry input values,
+    so neither str(e) is used: only status codes, exception types, argument
+    names and messages written in this package.
+    """
+    if isinstance(e, httpx.HTTPStatusError):
+        status = e.response
+        return f"FHIR server returned HTTP {status.status_code} {status.reason_phrase}".rstrip()
+    if isinstance(e, httpx.TimeoutException):
+        return "FHIR request timed out"
+    if isinstance(e, httpx.RequestError):
+        return f"FHIR request failed ({type(e).__name__})"
+    if isinstance(e, ValidationError):
+        return f"Invalid arguments: {_validation_problems(e)}"
+    if isinstance(e, ConfigurationError):
+        return f"EHR-MCP is not configured: {e}"
+    if isinstance(e, KeyError) and e.args and isinstance(e.args[0], str):
+        return f"Missing required argument: {e.args[0]}"
+    return f"Internal error ({type(e).__name__})"
+
+
 def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Server:
     """
     Build the MCP server. gate: AKSP AT-006 scope gate; by default built from
@@ -83,10 +132,12 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
     """
     if gate is _GATE_FROM_ENV:
         gate = gate_from_env()
+    if gate is not None and not isinstance(gate, KillSwitchGate):
+        raise TypeError("gate must be a KillSwitchGate or None")
     server_name = os.getenv("MCP_SERVER_NAME", "ehr-mcp")
     server_version = os.getenv("MCP_SERVER_VERSION", __version__)
 
-    server = Server(server_name)
+    server = Server(server_name, version=server_version)
     # Second lock: under AKSP the token itself is scoped to the agent's permissions.
     fhir_client = FHIRClient(scope=gate.smart_scope() if gate is not None else None)
     packager = ClinicalContextPackager(fhir_client)
@@ -231,24 +282,36 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
             types.Tool(
                 name="search_fhir",
                 description=(
-                    "Raw FHIR R4 resource search. Use when specific resource types "
-                    "or custom search parameters are needed beyond the standard tools."
+                    "FHIR R4 search for one resource type and one patient, for search "
+                    "parameters the standard tools do not cover. patient_id is required. "
+                    "additional_params may not set patient, subject, encounter or _count, "
+                    "use chained parameters, or use _include, _revinclude, _has or other "
+                    "cross-resource parameters. Returns the first page of raw FHIR resources "
+                    "as a JSON array."
                 ),
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "resource_type": {
                             "type": "string",
-                            "description": "FHIR resource type (e.g. Patient, Observation, Condition)",
+                            "enum": [t.value for t in FHIRResourceType],
+                            "description": "FHIR resource type to search",
                         },
-                        "patient_id": {"type": "string"},
-                        "count": {"type": "integer", "default": 10},
+                        "patient_id": {"type": "string", "description": "FHIR Patient resource ID"},
+                        "count": {"type": "integer", "default": 10, "minimum": 1, "maximum": 100},
                         "additional_params": {
                             "type": "object",
-                            "description": "Additional FHIR search parameters as key-value pairs",
+                            "description": (
+                                "Extra FHIR search parameters for this resource type, e.g. "
+                                "{\"category\": \"laboratory\", \"date\": [\"ge2026-01-01\", "
+                                "\"le2026-06-30\"]}. Values: string, number, boolean or a list of "
+                                "them. Control parameters allowed: "
+                                + ", ".join(sorted(ALLOWED_CONTROL_PARAMS))
+                                + "."
+                            ),
                         },
                     },
-                    "required": ["resource_type"],
+                    "required": ["resource_type", "patient_id"],
                 },
             ),
         ]
@@ -265,16 +328,15 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                     required = parse_required_inputs([*await gate.required_inputs(), *required])
                 arguments = _widen_for_inputs(arguments, required)
             except ValueError as e:
-                result = MCPToolResult(success=False, error=f"Invalid required_inputs: {e}")
-                return [types.TextContent(type="text", text=str(result.model_dump()))]
+                detail = _validation_problems(e) if isinstance(e, ValidationError) else str(e)
+                return _error(f"Invalid required_inputs: {detail}")
 
         # AKSP AT-006: scope check before any EHR access. A denied call never reaches FHIR.
         scope = None
         if gate is not None:
             scope = await gate.check(name, arguments)
             if scope.denial is not None:
-                result = MCPToolResult(success=False, error=scope.denial)
-                return [types.TextContent(type="text", text=str(result.model_dump()))]
+                return _error(scope.denial)
 
         try:
             if name == "get_patient_context":
@@ -297,27 +359,27 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                     )
                 include_summary = arguments.get("include_summary", True)
 
-                result = bundle.model_dump()
+                payload = bundle.model_dump(mode="json")
                 if include_summary:
-                    result["_summary"] = packager.summarize(bundle)
+                    payload["_summary"] = packager.summarize(bundle)
 
-                return [types.TextContent(type="text", text=str(result))]
+                return _text(payload)
 
             elif name == "get_patient":
-                data = await fhir_client.get_patient(arguments["patient_id"])
-                return [types.TextContent(type="text", text=str(data))]
+                data: dict | list = await fhir_client.get_patient(arguments["patient_id"])
+                return _text(data)
 
             elif name == "get_conditions":
                 data = await fhir_client.get_conditions(
                     arguments["patient_id"], arguments.get("count", 20)
                 )
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             elif name == "get_medications":
                 data = await fhir_client.get_medications(
                     arguments["patient_id"], arguments.get("count", 20)
                 )
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             elif name == "get_observations":
                 data = await fhir_client.get_observations(
@@ -325,42 +387,48 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                     arguments.get("count", 20),
                     category=arguments.get("category"),
                 )
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             elif name == "get_allergies":
                 data = await fhir_client.get_allergies(
                     arguments["patient_id"], arguments.get("count", 20)
                 )
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             elif name == "get_encounters":
                 data = await fhir_client.get_encounters(
                     arguments["patient_id"], arguments.get("count", 10)
                 )
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             elif name == "get_diagnostic_reports":
                 data = await fhir_client.get_diagnostic_reports(
                     arguments["patient_id"], arguments.get("count", 10)
                 )
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             elif name == "search_fhir":
+                # Validation applies the search policy (ehr_mcp/search_policy.py).
                 params = ResourceSearchParams(
-                    resource_type=FHIRResourceType(arguments["resource_type"]),
+                    resource_type=arguments.get("resource_type"),
                     patient_id=arguments.get("patient_id"),
                     count=arguments.get("count", 10),
                     additional_params=arguments.get("additional_params"),
                 )
                 data = await fhir_client.search_resources(params)
-                return [types.TextContent(type="text", text=str(data))]
+                return _text(data)
 
             else:
-                return [types.TextContent(type="text", text=f"Unknown tool: {name}")]
+                return _error(f"Unknown tool: {name}")
 
         except Exception as e:
-            logger.error(f"Tool {name} failed: {e}")
-            result = MCPToolResult(success=False, error=str(e))
-            return [types.TextContent(type="text", text=str(result.model_dump()))]
+            message = _error_message(e)
+            # Never log str(e): FHIR errors carry the request URL, and with it the patient ID.
+            logger.error(
+                "Tool %s failed: %s",
+                name,
+                message if isinstance(e, (httpx.HTTPError, ConfigurationError)) else type(e).__name__,
+            )
+            return _error(message)
 
     return server
