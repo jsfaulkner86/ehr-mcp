@@ -17,12 +17,46 @@ import os
 import logging
 from typing import Optional
 
+from urllib.parse import urlparse
+
 import httpx
 
 from ehr_mcp.auth import SMARTBackendAuth
 from ehr_mcp.schemas import FHIRResourceType, ResourceSearchParams
 
 logger = logging.getLogger(__name__)
+
+
+# (match terms, display name), checked in order against the CapabilityStatement
+# publisher and software name, then the base URL host. Vendors publish no fixed
+# identifier, so this is best effort; an unmatched server is reported as unknown.
+_VENDOR_SIGNATURES: list[tuple[tuple[str, ...], str]] = [
+    (("epic",), "Epic"),
+    (("cerner", "oracle"), "Oracle Health (Cerner)"),
+    (("eclinicalworks", "healow"), "eClinicalWorks"),
+    (("athenahealth", "athenanet", "athena"), "athenahealth"),
+    (("meditech",), "Meditech"),
+    (("hapi",), "HAPI FHIR"),
+]
+
+
+class SearchResults(list):
+    """
+    Resources from one search page. truncated is True when the server reported
+    more results (a Bundle "next" link) than were fetched, so an absence in this
+    page does not prove an absence in the chart.
+    """
+
+    truncated: bool = False
+
+
+def identify_vendor(publisher: str, software: str, base_url: str = "") -> str:
+    """Best-effort EHR vendor name from CapabilityStatement fields and base URL."""
+    for text in (f"{publisher} {software}".lower(), urlparse(base_url).netloc.lower()):
+        for terms, name in _VENDOR_SIGNATURES:
+            if any(t in text for t in terms):
+                return name
+    return "Unknown FHIR R4 Server"
 
 
 class FHIRClient:
@@ -35,9 +69,11 @@ class FHIRClient:
         self,
         fhir_base_url: Optional[str] = None,
         auth: Optional[SMARTBackendAuth] = None,
+        scope: Optional[str] = None,
     ):
+        """scope: SMART scopes to request; see ehr_mcp/smart_scopes.py for per-agent scopes."""
         self.fhir_base_url = (fhir_base_url or os.getenv("FHIR_BASE_URL", "")).rstrip("/")
-        self.auth = auth or SMARTBackendAuth()
+        self.auth = auth or SMARTBackendAuth(scope=scope)
         self._vendor: Optional[str] = None
 
     async def _get_headers(self) -> dict:
@@ -65,20 +101,9 @@ class FHIRClient:
                 )
                 if response.status_code == 200:
                     meta = response.json()
-                    publisher = meta.get("publisher", "").lower()
-                    software = meta.get("software", {}).get("name", "").lower()
-                    combined = publisher + software
-
-                    if "epic" in combined:
-                        self._vendor = "Epic"
-                    elif "cerner" in combined or "oracle" in combined:
-                        self._vendor = "Oracle Health (Cerner)"
-                    elif "meditech" in combined:
-                        self._vendor = "Meditech"
-                    elif "hapi" in combined:
-                        self._vendor = "HAPI FHIR"
-                    else:
-                        self._vendor = "Unknown FHIR R4 Server"
+                    publisher = (meta.get("publisher") or "").lower()
+                    software = ((meta.get("software") or {}).get("name") or "").lower()
+                    self._vendor = identify_vendor(publisher, software, self.fhir_base_url)
         except Exception as e:
             logger.warning(f"Vendor detection failed: {e}")
             self._vendor = "Unknown"
@@ -96,8 +121,8 @@ class FHIRClient:
             response.raise_for_status()
             return response.json()
 
-    async def search_resources(self, params: ResourceSearchParams) -> list:
-        """Search FHIR resources with standard search parameters."""
+    async def search_resources(self, params: ResourceSearchParams) -> SearchResults:
+        """Search FHIR resources (first page only); see SearchResults.truncated."""
         search_params = {"_count": str(params.count)}
 
         if params.patient_id:
@@ -115,8 +140,9 @@ class FHIRClient:
             response.raise_for_status()
             bundle = response.json()
 
-        entries = bundle.get("entry", [])
-        return [e["resource"] for e in entries if "resource" in e]
+        results = SearchResults(e["resource"] for e in bundle.get("entry", []) if "resource" in e)
+        results.truncated = any(link.get("relation") == "next" for link in bundle.get("link", []))
+        return results
 
     async def get_patient(self, patient_id: str) -> dict:
         return await self.get_resource("Patient", patient_id)
@@ -135,11 +161,29 @@ class FHIRClient:
             count=count,
         ))
 
-    async def get_observations(self, patient_id: str, count: int = 20) -> list:
+    async def get_observations(
+        self,
+        patient_id: str,
+        count: int = 20,
+        category: str | None = None,
+        loinc_code: str | None = None,
+    ) -> SearchResults:
+        """
+        Observations for a patient. category ("vital-signs" or "laboratory")
+        uses the patient+category search and loinc_code the patient+code search;
+        US Core requires certified servers to support both. Some servers (Epic
+        among them) expect a category or code on Observation searches.
+        """
+        extra: dict[str, str] = {}
+        if category:
+            extra["category"] = category
+        if loinc_code:
+            extra["code"] = f"http://loinc.org|{loinc_code}"
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.OBSERVATION,
             patient_id=patient_id,
             count=count,
+            additional_params=extra or None,
         ))
 
     async def get_allergies(self, patient_id: str, count: int = 20) -> list:

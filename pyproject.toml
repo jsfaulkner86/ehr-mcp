@@ -1,10 +1,10 @@
 [build-system]
 requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "ehr-mcp"
-version = "0.1.0"
+version = "0.3.0"
 description = "FHIR R4 MCP server — SMART-on-FHIR auth, vendor normalization, ClinicalContextBundle for healthcare AI agents"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -57,6 +57,11 @@ dev = [
   "ruff>=0.4.0",
   "black>=24.0.0",
   "mypy>=1.10.0",
+]
+
+# AI Kill Switch Protocol AT-006 scope gate (ehr_mcp/killswitch.py)
+killswitch = [
+  "ai-killswitch-protocol @ git+https://github.com/jsfaulkner86/ai-killswitch-protocol@main",
 ]
 
 [project.urls]

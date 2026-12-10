@@ -57,7 +57,7 @@ Defines all 9 MCP tools exposed to agent frameworks. Uses `mcp.server.Server` wi
 | `search_fhir` | Raw FHIR search (advanced) |
 
 ### `ehr_mcp/auth.py`
-Implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-app-launch/backend-services.html). Generates RS384-signed JWT assertions and exchanges them for Bearer tokens. Handles token caching and pre-expiry refresh (5-min rotation buffer). No user login — system-to-system only.
+Implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-app-launch/backend-services.html). Generates RS384-signed JWT assertions and exchanges them for Bearer tokens. Handles token caching and refreshes the token 60 seconds before it expires (the JWT assertion itself is valid for 5 minutes). No user login — system-to-system only.
 
 **Key class:** `SMARTAuthClient`
 - `get_access_token()` → cached Bearer token string
@@ -70,20 +70,28 @@ Async FHIR R4 resource fetcher. Uses `httpx.AsyncClient`. All methods are `async
 - `get_patient(patient_id)` → raw FHIR Patient dict
 - `get_conditions(patient_id, count)` → list of Condition dicts
 - `get_medications / get_observations / get_allergies / get_encounters / get_diagnostic_reports` — same pattern
-- `search_resources(params: ResourceSearchParams)` → raw FHIR Bundle
+- `search_resources(params: ResourceSearchParams)` → `SearchResults` (a list of resources, first page only, with `.truncated` set when the server has more)
+- `get_observations(patient_id, count, category=None, loinc_code=None)` → US Core patient+category or patient+code search
 
 ### `ehr_mcp/context_packager.py`
-Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Runs resource fetches concurrently via `asyncio.gather`. Also provides `summarize(bundle)` which generates a plain-language clinical summary string (calls OpenAI if `OPENAI_API_KEY` is set; falls back to structured text summary).
+Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetches the requested resource types one after another; a resource that fails is marked `retrieval_failed` in `bundle.sections`, never silently skipped. Also provides `summarize(bundle)`, which builds a plain-language summary string locally from the bundle (no external LLM call); it starts with `INCOMPLETE DATA` when the agent must abstain.
 
 **Key class:** `ClinicalContextPackager`
-- `build_context(request: PatientContextRequest)` → `ClinicalContextBundle`
+- `build_context(request, withheld_by_scope=(), required_inputs=None)` → `ClinicalContextBundle`
 - `summarize(bundle: ClinicalContextBundle)` → `str`
+
+### `ehr_mcp/contract.py`
+The data contract (schema 2.0): no silent missing values. `REQUIRED_FIELDS` per resource (US Core based), `check_record()` / `annotate_record()` set `missing_required`, `RequiredInput` (same format as the AKSP registry's `required_inputs`), and `assess_completeness()` builds `bundle.completeness`. Rules are vendor-neutral. Spec: `docs/fhir-data-contract.md`.
+
+### `ehr_mcp/smart_scopes.py`
+Per-agent SMART scopes under AKSP enforcement: read-only `system/<Type>.read` (or v2 `.rs`) for exactly the types the agent may read. `SMART_SCOPE` may narrow, never widen; the server refuses to start otherwise.
 
 ### `ehr_mcp/schemas.py`
 All Pydantic v2 models. This is the data contract layer — do not change field names without versioning.
 
 **Key models:**
-- `ClinicalContextBundle` — the primary output contract
+- `ClinicalContextBundle` — the primary output contract (`schema_version` "2.0", `sections`, `completeness`)
+- `SectionStatus`, `SectionInfo`, `MissingInput`, `Completeness` — the no-silent-missing contract
 - `PatientContextRequest` — input validation for `get_patient_context`
 - `ResourceSearchParams` — input for `search_fhir`
 - `FHIRResourceType` — enum of valid FHIR resource type strings
@@ -102,8 +110,12 @@ SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 
 # Optional
 MCP_SERVER_NAME=ehr-mcp
-MCP_SERVER_VERSION=0.1.0
-OPENAI_API_KEY=your_key_here   # Only for AI-generated clinical summaries
+SMART_SCOPE=...                # without enforcement; under enforcement it may only narrow the derived scopes
+SMART_SCOPE_STYLE=v1           # v1 (system/X.read) or v2 (system/X.rs) for derived scopes
+OPENAI_API_KEY=your_key_here   # Only for examples/langchain_example.py; the server never calls OpenAI
+AKSP_ENFORCEMENT=disabled      # required in any PHI deployment (AT-006 scope gate)
+AKSP_AGENT_ID=agt-001          # set by the deployment, never by the agent
+AKSP_AGENT_REGISTRY_PATH=...   # AKSP agents/agent-registry.yaml
 ```
 
 Copy `.env.example` to `.env`. Never commit `.env` or private key files.
@@ -147,6 +159,7 @@ make test
 
 - Do **not** log `patient_id`, resource content, or any clinical data at INFO level or above
 - Do **not** add any caching layer that persists PHI to disk
+- Every tool call passes the AI Kill Switch Protocol AT-006 gate (`ehr_mcp/killswitch.py`) at the top of `call_tool`, before any FHIR request. Keep it first. A new tool needs an entry in `TOOL_RESOURCES` or it is denied as out of scope. Never put patient IDs or arguments into a gate action.
 - The `search_fhir` tool returns raw FHIR — route through `healthcare-compliance-guardrail` in production pipelines
 - Private key files (`*.pem`) must never be committed — `.gitignore` enforces this
 - All Bearer tokens are in-memory only and expire; do not persist them
@@ -156,12 +169,18 @@ make test
 
 ## EHR Compatibility
 
+Design and test for all four: **Epic, Oracle Health (Cerner), eClinicalWorks and athenahealth**. Never assume Epic-only behaviour.
+
 | Platform | Status |
 |---|---|
-| Epic (Sandbox) | ✅ Tested |
-| Cerner (Oracle Health) | 🔲 Planned |
-| Meditech Expanse | 🔲 Planned |
+| Epic | ✅ Manually tested in sandbox; vendor detected |
+| Oracle Health (Cerner) | 🔲 Vendor detected; untested. Some system accounts use client secrets, which EHR-MCP does not support yet |
+| eClinicalWorks | 🔲 Vendor detected; untested. Per-practice activation |
+| athenahealth | 🔲 Vendor detected; untested |
+| Meditech Expanse | 🔲 Vendor detected; planned |
 | Any FHIR R4 server | ✅ Via `FHIR_BASE_URL` |
+
+Vendor detection lives in `identify_vendor()` in `fhir_client.py`. Observation searches must send a US Core `category` (`vital-signs`, `laboratory`); some vendors reject searches without one.
 
 Epic sandbox: [fhir.epic.com](https://fhir.epic.com) — free dev registration.
 
@@ -182,7 +201,11 @@ EHR-MCP is the shared data layer. These agents consume it:
 
 - Do not refactor the tool router in `server.py` to a registry/dispatch pattern unless tool count exceeds 15 — the current `if/elif` is intentionally readable
 - Do not add user-facing OAuth flows — this is backend services auth only
-- Do not change `ClinicalContextBundle` field names without a schema version bump
+- Do not change `ClinicalContextBundle` field names without a schema version bump (`BUNDLE_SCHEMA_VERSION` in `schemas.py`)
+- Do not fill a missing value with a default (`"unknown"`, `0`, `False`): leave it `None` and let `missing_required` name it
+- Do not swallow a fetch failure: every section must end with a status in `bundle.sections`
+- Do not add vendor-specific rules to `contract.py`; vendor differences belong in `fhir_client.py`
+- Do not let a call's `required_inputs` remove or relax the agent's registry inputs
 - Do not add synchronous `requests` calls — everything is `httpx` async
 - Do not add framework-specific imports to `server.py` — it must stay framework-agnostic
 

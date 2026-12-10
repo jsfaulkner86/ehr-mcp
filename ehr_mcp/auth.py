@@ -27,6 +27,14 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+# Without AKSP enforcement: read access to every resource type get_patient_context
+# can assemble. Under enforcement the scope is derived per agent (smart_scopes.py).
+DEFAULT_SCOPE = (
+    "system/Patient.read system/Condition.read system/MedicationRequest.read "
+    "system/AllergyIntolerance.read system/Observation.read system/Encounter.read "
+    "system/DiagnosticReport.read"
+)
+
 
 class SMARTBackendAuth:
     """
@@ -44,11 +52,7 @@ class SMARTBackendAuth:
         self.token_url = token_url or os.getenv("SMART_TOKEN_URL")
         self.client_id = client_id or os.getenv("SMART_CLIENT_ID")
         self.private_key_path = private_key_path or os.getenv("SMART_PRIVATE_KEY_PATH", "./keys/private_key.pem")
-        self.scope = scope or os.getenv(
-            "SMART_SCOPE",
-            "system/Patient.read system/Observation.read system/Condition.read "
-            "system/MedicationRequest.read system/Encounter.read system/DiagnosticReport.read"
-        )
+        self.scope = scope or os.getenv("SMART_SCOPE", DEFAULT_SCOPE)
 
         self._token: Optional[str] = None
         self._token_expires_at: float = 0

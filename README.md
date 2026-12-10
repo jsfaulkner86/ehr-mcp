@@ -53,6 +53,12 @@ EHR-MCP is the protocol layer that eliminates that work. Your agent calls `get_p
 
 ---
 
+## Use Cases
+
+**[Use cases →](./docs/use-cases.md)**: 11 scenarios, from giving a new agent EHR access to minimum necessary context per agent. Each one states what is implemented, what is partial and what is on the roadmap, plus what EHR-MCP is *not*.
+
+---
+
 ## How It Works
 
 ```
@@ -94,11 +100,11 @@ flowchart TD
 
 | Tool | FHIR Resource(s) | Description |
 |---|---|---|
-| `get_patient_context` | Bundle (all) | Full clinical context bundle — the primary tool for any workflow agent |
+| `get_patient_context` | Bundle | Full clinical context bundle, the primary tool for any workflow agent. Default: Patient, Condition, MedicationRequest, AllergyIntolerance. Add `Observation` (typed vitals and labs, newest first), `Encounter` or `DiagnosticReport` with `include_resources` |
 | `get_patient` | `Patient` | Demographics, identifiers, contact info |
 | `get_conditions` | `Condition` | Active diagnoses with ICD-10 codes |
 | `get_medications` | `MedicationRequest` | Active prescriptions with dosage and prescriber |
-| `get_observations` | `Observation` | Labs and vitals with LOINC codes and values |
+| `get_observations` | `Observation` | Labs and vitals with LOINC codes and values. Optional `category`: `vital-signs` or `laboratory` (some EHRs require it) |
 | `get_allergies` | `AllergyIntolerance` | Allergy list with reaction severity |
 | `get_encounters` | `Encounter` | Visit history with type, class, and dates |
 | `get_diagnostic_reports` | `DiagnosticReport` | Imaging, pathology, and procedure reports |
@@ -112,19 +118,30 @@ Every `get_patient_context` call returns a typed `ClinicalContextBundle` — a P
 
 ```python
 class ClinicalContextBundle(BaseModel):
+    schema_version: str                       # "2.0"
     patient_id: str
-    patient: Optional[dict]           # FHIR Patient resource
-    conditions: List[dict]            # Active Condition resources
-    medications: List[dict]           # Active MedicationRequest resources
-    allergies: List[dict]             # AllergyIntolerance resources
-    observations: List[dict]          # Observation resources (labs + vitals)
-    encounters: List[dict]            # Encounter history
-    diagnostic_reports: List[dict]    # DiagnosticReport resources
-    vendor: Optional[str]             # EHR vendor detected from FHIR metadata
-    fhir_version: str                 # Default: "R4"
+    patient: Optional[PatientResource]
+    conditions: List[ConditionResource]
+    medications: List[MedicationResource]
+    allergies: List[AllergyResource]
+    observations: List[ObservationResource]   # vitals and labs, newest first
+    encounters: List[EncounterResource]
+    diagnostic_reports: List[DiagnosticReportResource]
+    vendor: Optional[str]                     # EHR vendor detected from FHIR metadata
+    fhir_version: str                         # "R4"
+    sections: dict[str, SectionInfo]          # why each section holds what it holds
+    completeness: Completeness                # are the agent's required inputs all present?
 ```
 
 > Agents receive a **normalized bundle**, not raw FHIR JSON. Vendor normalization happens inside EHR-MCP — not inside every agent.
+
+### No silent missing values
+
+Like cardinality in a FHIR profile, enforced on what agents receive ([full contract](docs/fhir-data-contract.md#no-silent-missing-values-schema-20)):
+
+- **Every section has a status:** `retrieved`, `none_returned`, `partial`, `retrieval_failed`, `withheld_by_scope` or `not_requested`. An empty list always says why.
+- **Every record names the required fields it lacks** (`missing_required`), based on US Core. Nothing is defaulted.
+- **Every agent's required inputs are checked.** An agent declares what it must have (for a PPH score: systolic BP, heart rate, hemoglobin, each with a maximum age) in its AI Kill Switch Protocol registry entry. If any is missing, stale, not final or unavailable, `completeness.agent_must_abstain` is true, the missing inputs are named, and the gap is audited.
 
 ---
 
@@ -135,17 +152,22 @@ EHR-MCP implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-a
 - **Auth flow:** RS384 JWT assertion → token exchange → Bearer token on all FHIR requests
 - **No user login required** — designed for backend agent workflows
 - **Epic-compatible** — aligns with Epic’s Non-Patient-Facing App registration requirements
+- **Per-agent scopes** — under AI Kill Switch Protocol enforcement the token is requested only for the resource types that agent may read (`system/Observation.read`, or SMART v2 `system/Observation.rs` with `SMART_SCOPE_STYLE=v2`). A configured `SMART_SCOPE` may narrow this, never widen it: the server refuses to start otherwise. This is a second lock at the EHR, independent of the gate. Some EHRs grant what the app registration allows whatever is requested, so **register one client ID per agent** with only the APIs it needs
 
 ---
 
 ## EHR Compatibility
 
-| EHR Platform | FHIR R4 | SMART Backend Services | Status |
-|---|:---:|:---:|---|
-| Epic | ✅ | ✅ | Sandbox tested |
-| Cerner (Oracle Health) | ✅ | ✅ | Planned |
-| Meditech Expanse | ✅ | ✅ | Planned |
-| Any FHIR R4 Server | ✅ | ✅ | Via `FHIR_BASE_URL` |
+| EHR | Market | FHIR R4 API | Backend (system-to-system) login | EHR-MCP status |
+|---|---|:---:|---|---|
+| **Epic** | Hospitals and ambulatory | ✅ | SMART Backend Services, RS384 JWT: supported by EHR-MCP | Vendor detected. Manually tested against the Epic sandbox |
+| **Oracle Health** (Cerner) | Hospitals | ✅ | System accounts in Oracle's Code Console. Oracle's docs describe client secrets for confidential apps; JWT assertions are reported by developers but not confirmed here | Vendor detected. Not yet tested. **Gap:** EHR-MCP supports JWT login only, not client secrets |
+| **eClinicalWorks** | Ambulatory | ✅ | Backend apps register on the eCW developer portal and are activated per practice. JWT login per third-party guides, not confirmed here | Vendor detected. Not yet tested |
+| **athenahealth** | Ambulatory | ✅ | JWT client assertion per third-party API listings, not confirmed against athenahealth's docs | Vendor detected. Not yet tested |
+| Meditech Expanse | Hospitals | ✅ | Not yet researched | Vendor detected. Planned |
+| Any FHIR R4 server | — | ✅ | SMART Backend Services | Via `FHIR_BASE_URL` |
+
+All four major vendors offer certified FHIR R4 APIs. **How a backend app logs in, and whether it may read one patient's chart with system-level access, varies by vendor and must be confirmed during each registration.** Ambulatory vendors such as eClinicalWorks and athenahealth typically need per-practice activation and practice-specific endpoints, so plan one configuration per practice.
 
 ---
 
@@ -268,9 +290,20 @@ SMART_TOKEN_URL=https://fhir.epic.com/interconnect-fhir-oauth/oauth2/token
 SMART_CLIENT_ID=your_client_id
 SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 MCP_SERVER_NAME=ehr-mcp
-MCP_SERVER_VERSION=0.1.0
-OPENAI_API_KEY=your_key_here   # Only required for summary generation
+OPENAI_API_KEY=your_key_here   # Only for examples/langchain_example.py; the server never calls OpenAI
+AKSP_ENFORCEMENT=required      # AI Kill Switch Protocol scope gate (see below)
+AKSP_AGENT_ID=agt-001          # the registered agent this server instance serves
 ```
+
+### AI Kill Switch Protocol enforcement
+
+With `AKSP_ENFORCEMENT=required`, every tool call is checked against the calling agent's permissions in the [AI Kill Switch Protocol](https://github.com/jsfaulkner86/ai-killswitch-protocol) agent registry **before** any FHIR request is made (trigger AT-006). An out-of-scope call is refused, never reaches the EHR, halts the agent and raises a security alert.
+
+- Run one EHR-MCP instance per agent and set `AKSP_AGENT_ID` in its deployment config. The agent never supplies its own identity.
+- **Minimum necessary:** `get_patient_context` returns only the resource types the agent is permitted to read; the rest have section status `withheld_by_scope`. Withholding is not a violation. An agent with no access to the Patient resource is denied outright.
+- **Required inputs:** the agent's `required_inputs` from the registry are checked on every `get_patient_context` call; gaps are audited as `INPUT_INCOMPLETE`.
+- **Scoped token:** the SMART scope is derived from the agent's permissions (see Authentication).
+- With enforcement required, the server refuses to start if the AKSP package or `AKSP_AGENT_ID` is missing, if the agent may read no resource type, or if `SMART_SCOPE` asks for more than the agent's permissions. The default (`disabled`) is for local development only.
 
 **Epic FHIR Sandbox:** [fhir.epic.com](https://fhir.epic.com) — free registration, full R4 resource access for development.
 
@@ -329,9 +362,13 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 
 | Failure Mode | Impact | Mitigation |
 |---|---|---|
-| Epic FHIR rate limiting | Bundle assembly delays under load | Exponential backoff + per-resource timeout handling |
-| RS384 token expiry during long agent session | Silent FHIR auth failure | Pre-expiry token refresh with 5-min rotation buffer |
-| Vendor FHIR quirks (non-standard resource shapes) | Normalization failures | Vendor-specific adapters in roadmap; current Epic validation tested |
+| Epic FHIR rate limiting or a slow resource | Bundle assembly delays or gaps under load | Per-request timeouts (30 s). In `get_patient_context` a failed resource is marked `retrieval_failed` and the rest of the bundle is returned; an agent's required input in that section is reported missing. No automatic retry or backoff yet (roadmap) |
+| Incomplete or stale data presented as complete | Agent scores from partial data | Section status, `missing_required` per record and per-agent required inputs; `agent_must_abstain` when anything is missing |
+| More records than one page | Older records silently absent | `truncated` flag on the section; required Observation inputs get their own per-code search. Paging is on the roadmap |
+| RS384 token expiry during long agent session | Silent FHIR auth failure | Cached token refreshed automatically 60 seconds before it expires |
+| Vendor FHIR quirks (non-standard resource shapes, required search parameters) | Normalization failures or rejected searches | Observation searches use the US Core patient+category form that certified EHRs must support. Vendor-specific adapters on the roadmap; only Epic has been tested so far |
+| Vendor login differences (JWT vs client secret) | Cannot obtain a token | JWT login only today; client-secret support needed for some Oracle Health registrations (roadmap) |
+| Agent requests data outside its approved scope | Unauthorized PHI access | `AKSP_ENFORCEMENT=required`: AT-006 gate denies the call before any FHIR request and halts the agent |
 | PHI in raw `search_fhir` output | Unmasked PHI reaching agent | Route through [`healthcare-compliance-guardrail`](https://github.com/jsfaulkner86/healthcare-compliance-guardrail) for PHI-safe delivery |
 
 ---
@@ -341,8 +378,11 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 - [ ] Epic FHIR sandbox end-to-end integration test suite
 - [ ] Bidirectional write support (`Task`, `Communication`, `ServiceRequest`)
 - [ ] `Coverage` + `Claim` tools for prior auth workflows
-- [ ] Cerner (Oracle Health) validation
+- [ ] Oracle Health, eClinicalWorks and athenahealth sandbox validation
+- [ ] Client-secret login (some Oracle Health system accounts)
 - [ ] OpenAPI spec for REST-based agent integration
+- [ ] Retry with backoff for rate-limited (HTTP 429) and transient FHIR errors
+- [ ] Follow Bundle `next` links (paging) instead of flagging truncation
 
 ---
 

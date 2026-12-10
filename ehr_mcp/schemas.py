@@ -180,6 +180,9 @@ class PatientResource(BaseModel):
     ethnicity: Optional[str] = None      # resolved from US Core extension
 
     # Passthrough
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(
         None,
         description="Original FHIR Patient resource for advanced consumers.",
@@ -248,6 +251,9 @@ class ConditionResource(BaseModel):
     encounter_id: Optional[str] = None   # resolved from encounter.reference
     subject_id: Optional[str] = None     # resolved from subject.reference
 
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
@@ -327,6 +333,9 @@ class MedicationResource(BaseModel):
     days_supply: Optional[int] = None
     quantity: Optional[Quantity] = None
 
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
@@ -399,6 +408,9 @@ class AllergyResource(BaseModel):
     recorded_date: Optional[str] = Field(None, alias="recordedDate")
 
     subject_id: Optional[str] = None
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
@@ -425,6 +437,39 @@ class AllergyResource(BaseModel):
         if subj:
             object.__setattr__(instance, "subject_id", subj.split("/")[-1])
         return instance
+
+
+class ObservationComponent(BaseModel):
+    """One component of a panel Observation (e.g. systolic BP within a BP panel)."""
+
+    code: Optional[CodeableConcept] = None
+    loinc_code: Optional[str] = None   # resolved from code.coding where system = LOINC
+    value_quantity: Optional[Quantity] = Field(None, alias="valueQuantity")
+    value_string: Optional[str] = Field(None, alias="valueString")
+    value_codeable_concept: Optional[CodeableConcept] = Field(
+        None, alias="valueCodeableConcept"
+    )
+    data_absent_reason: Optional[CodeableConcept] = Field(None, alias="dataAbsentReason")
+
+    model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def resolve_loinc(self) -> "ObservationComponent":
+        if self.code and not self.loinc_code:
+            for coding in self.code.coding:
+                if coding.system and "loinc" in coding.system.lower():
+                    self.loinc_code = coding.code
+                    break
+        return self
+
+    @property
+    def has_value(self) -> bool:
+        q = self.value_quantity
+        return bool(
+            (q is not None and q.value is not None)
+            or self.value_string
+            or self.value_codeable_concept
+        )
 
 
 class ObservationResource(BaseModel):
@@ -456,6 +501,12 @@ class ObservationResource(BaseModel):
         None, alias="valueCodeableConcept"
     )
     value_display: Optional[str] = None   # resolved: human-readable value + unit
+    data_absent_reason: Optional[CodeableConcept] = Field(
+        None, alias="dataAbsentReason"
+    )   # why there is no value (US Core: value or dataAbsentReason)
+    component: List["ObservationComponent"] = Field(
+        default_factory=list
+    )   # panels, e.g. blood pressure 85354-9 carries systolic 8480-6 and diastolic 8462-4
 
     # Reference range
     reference_range: List[ReferenceRange] = Field(
@@ -472,6 +523,9 @@ class ObservationResource(BaseModel):
     encounter_id: Optional[str] = None
     performer_display: Optional[str] = None
 
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
@@ -554,6 +608,9 @@ class EncounterResource(BaseModel):
     practitioner_display: Optional[str] = None   # resolved from participant[0]
 
     subject_id: Optional[str] = None
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
@@ -650,6 +707,9 @@ class DiagnosticReportResource(BaseModel):
 
     subject_id: Optional[str] = None
     encounter_id: Optional[str] = None
+    # Data contract (ehr_mcp/contract.py): required fields this record lacks.
+    # Empty means complete. Never filled with defaults.
+    missing_required: List[str] = Field(default_factory=list)
     raw_fhir: Optional[dict[str, Any]] = Field(None, exclude=True)
 
     model_config = {"populate_by_name": True}
@@ -698,6 +758,53 @@ class DiagnosticReportResource(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Data contract: section status and completeness
+# ---------------------------------------------------------------------------
+
+BUNDLE_SCHEMA_VERSION = "2.0"
+
+
+class SectionStatus(str, Enum):
+    """Why a bundle section holds what it holds. An empty list always has one."""
+
+    RETRIEVED = "retrieved"                  # the EHR returned records
+    NONE_RETURNED = "none_returned"          # the search succeeded and returned no records
+    PARTIAL = "partial"                      # some searches for the section failed
+    RETRIEVAL_FAILED = "retrieval_failed"    # the EHR call failed; the section is unknown
+    WITHHELD_BY_SCOPE = "withheld_by_scope"  # the agent is not permitted to read it (AKSP)
+    NOT_REQUESTED = "not_requested"
+
+
+class SectionInfo(BaseModel):
+    status: SectionStatus
+    count: int = 0
+    incomplete_records: int = 0       # records with missing_required fields
+    truncated: bool = False           # the EHR had more records than were fetched
+    # Searches within the section that failed or were cut short, e.g. "vital-signs"
+    # or "code:8480-6" (a targeted search for a required input).
+    failed_parts: List[str] = Field(default_factory=list)
+    truncated_parts: List[str] = Field(default_factory=list)
+    error_type: Optional[str] = None  # exception class only; never message text
+
+
+class MissingInput(BaseModel):
+    id: str            # the input ID declared for the agent, e.g. "systolic_bp"
+    resource: str
+    loinc: Optional[str] = None
+    reason: str        # see contract.MISSING_REASONS
+
+
+class Completeness(BaseModel):
+    """Whether the calling agent's required inputs are all present."""
+
+    complete: bool = True
+    required_inputs_checked: int = 0
+    missing_inputs: List[MissingInput] = Field(default_factory=list)
+    agent_must_abstain: bool = False
+    audit_event_id: Optional[str] = None   # AKSP INPUT_INCOMPLETE record, when enforced
+
+
+# ---------------------------------------------------------------------------
 # ClinicalContextBundle — the primary agent-facing data contract
 # ---------------------------------------------------------------------------
 
@@ -708,10 +815,14 @@ class ClinicalContextBundle(BaseModel):
     A fully typed, vendor-normalized clinical context bundle.
     Every agent in the portfolio receives this — not raw FHIR JSON.
 
-    All fields are Optional with empty defaults.
-    FHIR resources are notoriously incomplete across vendors;
-    agents must handle None gracefully on any field.
+    Schema 2.0: no silent missing values. An empty list or a None never stands
+    alone: `sections` says, for every resource type, whether it was retrieved,
+    returned nothing, failed, was withheld by scope or was not requested; each
+    record names the required fields it lacks (`missing_required`); and
+    `completeness` says whether the calling agent's required inputs are all
+    present. If `completeness.complete` is false the agent must not score.
     """
+    schema_version: str = Field(default=BUNDLE_SCHEMA_VERSION)
     patient_id: str
     patient: Optional[PatientResource] = None
     conditions: List[ConditionResource] = Field(default_factory=list)
@@ -732,6 +843,10 @@ class ClinicalContextBundle(BaseModel):
     # Active issue counts — convenience for agent prompts
     active_condition_count: int = Field(default=0)
     active_medication_count: int = Field(default=0)
+
+    # Data contract: one entry per context resource type, always all of them.
+    sections: dict[str, SectionInfo] = Field(default_factory=dict)
+    completeness: Completeness = Field(default_factory=lambda: Completeness())
 
     @model_validator(mode="after")
     def compute_counts(self) -> "ClinicalContextBundle":
