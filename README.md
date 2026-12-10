@@ -108,7 +108,9 @@ flowchart TD
 | `get_allergies` | `AllergyIntolerance` | Allergy list with reaction severity |
 | `get_encounters` | `Encounter` | Visit history with type, class, and dates |
 | `get_diagnostic_reports` | `DiagnosticReport` | Imaging, pathology, and procedure reports |
-| `search_fhir` | Any `FHIRResourceType` | Raw FHIR search for advanced agent use cases |
+| `search_fhir` | Any `FHIRResourceType` | Raw FHIR search for one resource type and one patient (`patient_id` required). `additional_params` cannot override the patient, chain, or pull other types (`_include`, `_revinclude`, `_has`) |
+
+Every tool returns JSON text. Failures return `{"success": false, "error": "..."}`; error messages and logs give the HTTP status or error type, never the request URL or input values, so no patient ID reaches the logs.
 
 ---
 

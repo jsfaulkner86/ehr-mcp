@@ -178,7 +178,7 @@ class ClinicalContextPackager:
         )
         return bundle
 
-    def _sections(self) -> dict[FHIRResourceType, tuple[str, type, Any]]:
+    def _sections(self) -> dict[FHIRResourceType, tuple[str, Any, Any]]:
         """List sections: bundle attribute, typed model, client fetch."""
         c = self.client
         return {
@@ -261,9 +261,9 @@ class ClinicalContextPackager:
         """
         lines = []
 
-        c = bundle.completeness
-        if not c.complete:
-            missing = ", ".join(f"{m.id} ({m.reason})" for m in c.missing_inputs)
+        completeness = bundle.completeness
+        if not completeness.complete:
+            missing = ", ".join(f"{m.id} ({m.reason})" for m in completeness.missing_inputs)
             lines.append(f"INCOMPLETE DATA: required inputs missing: {missing}.")
             lines.append("Do not score or recommend from this bundle; report what is missing.\n")
         unavailable = [
@@ -297,8 +297,8 @@ class ClinicalContextPackager:
                 else f"Conditions ({len(bundle.conditions)})"
             )
             lines.append(f"\n{label}:")
-            display_list = active[:10] if active else bundle.conditions[:10]
-            for c in display_list:
+            condition_list = active[:10] if active else bundle.conditions[:10]
+            for c in condition_list:
                 icd = f" [{c.icd10_code}]" if c.icd10_code else ""
                 lines.append(f"  - {c.display_text or 'Unknown condition'}{icd}")
 
@@ -310,8 +310,8 @@ class ClinicalContextPackager:
                 else f"Medications ({len(bundle.medications)})"
             )
             lines.append(f"\n{label}:")
-            display_list = active_meds[:10] if active_meds else bundle.medications[:10]
-            for m in display_list:
+            medication_list = active_meds[:10] if active_meds else bundle.medications[:10]
+            for m in medication_list:
                 dosage = f" — {m.dosage_text}" if m.dosage_text else ""
                 lines.append(f"  - {m.display_text or 'Unknown medication'}{dosage}")
 

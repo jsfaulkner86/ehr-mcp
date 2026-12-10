@@ -1,4 +1,4 @@
-.PHONY: help install install-dev run test lint format clean docker-build docker-run keys
+.PHONY: help install install-dev run test lint typecheck check format clean docker-build docker-run keys
 
 # Default target
 help:
@@ -16,6 +16,8 @@ help:
 	@echo "    run            Start the MCP server (stdio mode)"
 	@echo "    test           Run test suite"
 	@echo "    lint           Run ruff linter"
+	@echo "    typecheck      Run mypy type checker"
+	@echo "    check          Lint, type check and test (what CI runs)"
 	@echo "    format         Run black formatter"
 	@echo "    clean          Remove build artifacts and caches"
 	@echo ""
@@ -60,11 +62,12 @@ test:
 	fi
 
 lint:
-	@if command -v ruff > /dev/null; then \
-		ruff check ehr_mcp/ main.py; \
-	else \
-		echo "  ruff not installed. Run: pip install ruff"; \
-	fi
+	ruff check ehr_mcp main.py tests examples
+
+typecheck:
+	mypy ehr_mcp
+
+check: lint typecheck test
 
 format:
 	@if command -v black > /dev/null; then \

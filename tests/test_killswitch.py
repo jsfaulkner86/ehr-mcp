@@ -10,6 +10,7 @@ Verifies:
 - End to end with the real AKSP scope guard, when that package is installed
 """
 
+import json
 from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -116,7 +117,7 @@ class TestGateInServer:
         text = await call_tool(server, "get_patient", {"patient_id": "pt-001"})
         fhir_client.get_patient.assert_not_called()
         assert "AT-006" in text
-        assert "'success': False" in text
+        assert json.loads(text)["success"] is False
         assert "pt-001" not in text
 
     async def test_allowed_call_proceeds(self, fhir_client, packager):
@@ -264,7 +265,7 @@ class TestEndToEndWithAKSP:
         text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
         request = packager.build_context.call_args.args[0]
         assert [r.value for r in request.include_resources] == ["Patient"]
-        assert "'success': False" not in text
+        assert "success" not in json.loads(text)
         assert packager.build_context.call_args.kwargs["withheld_by_scope"] == [
             "Condition",
             "MedicationRequest",

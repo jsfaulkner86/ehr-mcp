@@ -9,8 +9,7 @@
         "SMART_TOKEN_URL": "${SMART_TOKEN_URL}",
         "SMART_CLIENT_ID": "${SMART_CLIENT_ID}",
         "SMART_PRIVATE_KEY_PATH": "${SMART_PRIVATE_KEY_PATH}",
-        "MCP_SERVER_NAME": "ehr-mcp",
-        "MCP_SERVER_VERSION": "0.1.0"
+        "MCP_SERVER_NAME": "ehr-mcp"
       },
       "description": "FHIR R4 MCP server — SMART-on-FHIR auth, vendor normalization, ClinicalContextBundle. Epic sandbox tested.",
       "tools": [

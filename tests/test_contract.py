@@ -13,6 +13,7 @@ Verifies:
 - The same rules for Epic, Oracle Health, eClinicalWorks and athenahealth
 """
 
+import json
 from datetime import datetime, timedelta, timezone, UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -408,7 +409,9 @@ class TestServer:
             },
         )
         client.get_observations.assert_called()  # Observation added for the input
-        assert "'agent_must_abstain': True" in text and "'reason': 'not_found'" in text
+        completeness = json.loads(text)["completeness"]
+        assert completeness["agent_must_abstain"] is True
+        assert completeness["missing_inputs"][0]["reason"] == "not_found"
 
     async def test_invalid_inputs_never_reach_fhir(self):
         client = fake_client()
@@ -418,7 +421,7 @@ class TestServer:
             {"patient_id": "pt-001", "required_inputs": [{"id": "x", "resource": "Observation"}]},
         )
         client.get_patient.assert_not_called()
-        assert "'success': False" in text
+        assert json.loads(text)["success"] is False
 
     async def test_registry_inputs_recorded_in_aksp(self):
         auth = Authorizer(
@@ -428,7 +431,7 @@ class TestServer:
         server, _ = server_with(fake_client(), ks.KillSwitchGate("agt-1", auth))
         text = await call(server, {"patient_id": "pt-001"})
         assert auth.recorded == [("agt-1", ["heart_rate"])]
-        assert "'audit_event_id': 'audit-77'" in text
+        assert json.loads(text)["completeness"]["audit_event_id"] == "audit-77"
         assert "pt-001" not in str(auth.recorded)
 
     async def test_call_cannot_override_registry_input(self):
@@ -466,7 +469,7 @@ class TestServer:
             fake_client(vitals=[vital("hr", "8867-4", 100)]), ks.KillSwitchGate("agt-1", auth)
         )
         text = await call(server, {"patient_id": "pt-001"})
-        assert auth.recorded == [] and "'complete': True" in text
+        assert auth.recorded == [] and json.loads(text)["completeness"]["complete"] is True
 
     async def test_scope_passed_to_fhir_client(self):
         auth = Authorizer({"fhir.read:Patient", "fhir.read:Observation"})
@@ -570,7 +573,7 @@ async def test_end_to_end_with_aksp(tmp_path):
         text = await call(server, {"patient_id": "pt-001"})
 
         assert fhir_cls.call_args.kwargs["scope"] == "system/Patient.read system/Observation.read"
-        assert "'agent_must_abstain': True" in text
+        assert json.loads(text)["completeness"]["agent_must_abstain"] is True
         records = audit_path.read_text()
         assert "INPUT_INCOMPLETE" in records and "hemoglobin" in records
         assert "systolic_bp" not in records  # met inputs are not reported as missing
