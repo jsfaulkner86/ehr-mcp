@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed — CI
+- CI installs the AI Kill Switch Protocol from `main`, so the end-to-end enforcement and data-contract tests run on every change instead of being skipped.
+
 ## [0.3.0] — 2026-12-10
 
 ### Changed — bundle schema 2.0 (contract change)
