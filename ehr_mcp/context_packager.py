@@ -11,9 +11,17 @@ without needing to understand FHIR internals or vendor quirks.
 """
 
 import logging
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, UTC
+from typing import Any
+from collections.abc import Iterable
 
+from ehr_mcp.contract import (
+    RequiredInput,
+    annotate_record,
+    assess_completeness,
+    observation_codes,
+    observation_time,
+)
 from ehr_mcp.fhir_client import FHIRClient
 from ehr_mcp.schemas import (
     AllergyResource,
@@ -26,6 +34,8 @@ from ehr_mcp.schemas import (
     ObservationResource,
     PatientContextRequest,
     PatientResource,
+    SectionInfo,
+    SectionStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,6 +69,18 @@ def parse_context_resources(values: list) -> list[FHIRResourceType]:
 # Observation categories fetched for the context bundle (US Core category codes).
 OBSERVATION_CATEGORIES = ("vital-signs", "laboratory")
 
+# Page size for the per-code search behind each required Observation input.
+REQUIRED_INPUT_SEARCH_COUNT = 50
+
+
+def _section_info(records: list, truncated: bool) -> SectionInfo:
+    return SectionInfo(
+        status=SectionStatus.RETRIEVED if records else SectionStatus.NONE_RETURNED,
+        count=len(records),
+        incomplete_records=sum(1 for r in records if r.missing_required),
+        truncated=truncated,
+    )
+
 
 class ClinicalContextPackager:
     """
@@ -66,91 +88,162 @@ class ClinicalContextPackager:
     into a typed ClinicalContextBundle for agent consumption.
     """
 
-    def __init__(self, fhir_client: Optional[FHIRClient] = None):
+    def __init__(self, fhir_client: FHIRClient | None = None):
         self.client = fhir_client or FHIRClient()
 
-    async def build_context(self, request: PatientContextRequest) -> ClinicalContextBundle:
-        """Build a fully typed clinical context bundle for a patient."""
+    async def build_context(
+        self,
+        request: PatientContextRequest,
+        withheld_by_scope: Iterable[str] = (),
+        required_inputs: list[RequiredInput] | None = None,
+    ) -> ClinicalContextBundle:
+        """
+        Build a typed clinical context bundle that follows the data contract
+        (ehr_mcp/contract.py): every section has a status, every record names
+        the required fields it lacks, and with required_inputs the bundle says
+        whether the agent has everything it needs.
+
+        withheld_by_scope: resource types AKSP did not permit (reported, not fetched).
+        """
         # No patient_id in logs (CLAUDE.md PHI rules).
         logger.info(
             "Building clinical context: %s", ",".join(r.value for r in request.include_resources)
         )
+        required = list(required_inputs or [])
+        withheld = set(withheld_by_scope)
 
         vendor = await self.client.detect_vendor()
         bundle = ClinicalContextBundle(
             patient_id=request.patient_id,
             vendor=vendor,
-            bundle_generated_at=datetime.now(timezone.utc).isoformat(),
+            bundle_generated_at=datetime.now(UTC).isoformat(),
         )
+        sections: dict[str, SectionInfo] = {
+            rt: SectionInfo(
+                status=(
+                    SectionStatus.WITHHELD_BY_SCOPE if rt in withheld else SectionStatus.NOT_REQUESTED
+                )
+            )
+            for rt in CONTEXT_RESOURCE_TYPES
+        }
 
         for resource_type in request.include_resources:
+            key = resource_type.value
+            if key in withheld:
+                continue
             try:
+                if resource_type == FHIRResourceType.OBSERVATION:
+                    sections[key] = await self._fetch_observations(
+                        request.patient_id, bundle, observation_codes(required)
+                    )
+                    continue
                 if resource_type == FHIRResourceType.PATIENT:
                     raw = await self.client.get_patient(request.patient_id)
-                    bundle.patient = PatientResource.from_fhir(raw)
-
-                elif resource_type == FHIRResourceType.CONDITION:
-                    raws = await self.client.get_conditions(request.patient_id)
-                    bundle.conditions = [ConditionResource.from_fhir(r) for r in raws]
-
-                elif resource_type == FHIRResourceType.MEDICATION_REQUEST:
-                    raws = await self.client.get_medications(request.patient_id)
-                    bundle.medications = [MedicationResource.from_fhir(r) for r in raws]
-
-                elif resource_type == FHIRResourceType.ALLERGY_INTOLERANCE:
-                    raws = await self.client.get_allergies(request.patient_id)
-                    bundle.allergies = [AllergyResource.from_fhir(r) for r in raws]
-
-                elif resource_type == FHIRResourceType.OBSERVATION:
-                    bundle.observations = await self._fetch_observations(request.patient_id)
-
-                elif resource_type == FHIRResourceType.ENCOUNTER:
-                    raws = await self.client.get_encounters(request.patient_id)
-                    bundle.encounters = [EncounterResource.from_fhir(r) for r in raws]
-
-                elif resource_type == FHIRResourceType.DIAGNOSTIC_REPORT:
-                    raws = await self.client.get_diagnostic_reports(request.patient_id)
-                    bundle.diagnostic_reports = [
-                        DiagnosticReportResource.from_fhir(r) for r in raws
-                    ]
-
+                    bundle.patient = annotate_record(PatientResource.from_fhir(raw))
+                    sections[key] = SectionInfo(
+                        status=SectionStatus.RETRIEVED,
+                        count=1,
+                        incomplete_records=int(bool(bundle.patient.missing_required)),
+                    )
+                    continue
+                attr, model, fetch = self._sections()[resource_type]
+                raws = await fetch(request.patient_id)
+                records = [annotate_record(model.from_fhir(r)) for r in raws]
+                setattr(bundle, attr, records)
+                sections[key] = _section_info(records, getattr(raws, "truncated", False))
             except Exception as e:
+                sections[key] = SectionInfo(
+                    status=SectionStatus.RETRIEVAL_FAILED, error_type=type(e).__name__
+                )
                 logger.warning(
-                    "Failed to fetch %s for context bundle: %s",
-                    resource_type.value,
-                    type(e).__name__,
+                    "Failed to fetch %s for context bundle: %s", key, type(e).__name__
                 )
 
+        bundle.sections = sections
+        # Re-validate so the active counts reflect the lists assigned above.
+        bundle.active_condition_count = sum(1 for c in bundle.conditions if c.is_active)
+        bundle.active_medication_count = sum(1 for m in bundle.medications if m.status == "active")
+        if required:
+            bundle.completeness = assess_completeness(bundle, required)
+
         logger.info(
-            f"Context bundle built — "
-            f"{len(bundle.conditions)} conditions ({bundle.active_condition_count} active), "
-            f"{len(bundle.medications)} medications ({bundle.active_medication_count} active), "
-            f"{len(bundle.allergies)} allergies, "
-            f"{len(bundle.observations)} observations"
+            "Context bundle built: %s; complete=%s",
+            ",".join(f"{k}={v.status.value}" for k, v in sections.items()),
+            bundle.completeness.complete,
         )
         return bundle
 
-    async def _fetch_observations(self, patient_id: str) -> list[ObservationResource]:
+    def _sections(self) -> dict[FHIRResourceType, tuple[str, type, Any]]:
+        """List sections: bundle attribute, typed model, client fetch."""
+        c = self.client
+        return {
+            FHIRResourceType.CONDITION: ("conditions", ConditionResource, c.get_conditions),
+            FHIRResourceType.MEDICATION_REQUEST: (
+                "medications",
+                MedicationResource,
+                c.get_medications,
+            ),
+            FHIRResourceType.ALLERGY_INTOLERANCE: ("allergies", AllergyResource, c.get_allergies),
+            FHIRResourceType.ENCOUNTER: ("encounters", EncounterResource, c.get_encounters),
+            FHIRResourceType.DIAGNOSTIC_REPORT: (
+                "diagnostic_reports",
+                DiagnosticReportResource,
+                c.get_diagnostic_reports,
+            ),
+        }
+
+    async def _fetch_observations(
+        self, patient_id: str, bundle: ClinicalContextBundle, loinc_codes: list[str]
+    ) -> SectionInfo:
         """
-        Vital signs and laboratory results, newest first. Uses one patient+category
-        search per category (the search US Core requires servers to support),
-        so it works on servers that reject an Observation search without a
-        category. A category that fails is skipped; the other is still returned.
+        Vital signs and laboratory results, newest first. One patient+category
+        search per category (the search US Core requires servers to support), so
+        it works on servers that reject an Observation search without a category.
+        Then one patient+code search per required LOINC code, so a required value
+        is found even when it is beyond the first page of its category or that
+        category's search failed. A failed search is recorded, never hidden.
         """
-        observations: list[ObservationResource] = []
-        for category in OBSERVATION_CATEGORIES:
+        observations: dict[str, ObservationResource] = {}
+        anonymous: list[ObservationResource] = []
+        failed: list[str] = []
+        truncated: list[str] = []
+        succeeded = 0
+
+        searches = [(cat, {"category": cat}) for cat in OBSERVATION_CATEGORIES] + [
+            (f"code:{code}", {"loinc_code": code, "count": REQUIRED_INPUT_SEARCH_COUNT})
+            for code in loinc_codes
+        ]
+        for part, kwargs in searches:
             try:
-                raws = await self.client.get_observations(patient_id, category=category)
+                raws = await self.client.get_observations(patient_id, **kwargs)
             except Exception as e:
+                failed.append(part)
                 logger.warning(
-                    "Failed to fetch %s observations for context bundle: %s",
-                    category,
+                    "Failed Observation search %s for context bundle: %s",
+                    part,
                     type(e).__name__,
                 )
                 continue
-            observations.extend(ObservationResource.from_fhir(r) for r in raws)
-        observations.sort(key=lambda o: o.effective_date_time or o.issued or "", reverse=True)
-        return observations
+            succeeded += 1
+            if getattr(raws, "truncated", False):
+                truncated.append(part)
+            for raw in raws:
+                obs = annotate_record(ObservationResource.from_fhir(raw))
+                if obs.id:
+                    observations.setdefault(obs.id, obs)
+                else:
+                    anonymous.append(obs)
+
+        records = list(observations.values()) + anonymous
+        records.sort(key=lambda o: observation_time(o) or o.issued or "", reverse=True)
+        bundle.observations = records
+
+        info = _section_info(records, bool(truncated))
+        info.failed_parts = failed
+        info.truncated_parts = truncated
+        if failed:
+            info.status = SectionStatus.PARTIAL if succeeded else SectionStatus.RETRIEVAL_FAILED
+        return info
 
     def summarize(self, bundle: ClinicalContextBundle) -> str:
         """
@@ -160,6 +253,24 @@ class ClinicalContextPackager:
         Uses typed model attributes — no raw dict .get() chains.
         """
         lines = []
+
+        c = bundle.completeness
+        if not c.complete:
+            missing = ", ".join(f"{m.id} ({m.reason})" for m in c.missing_inputs)
+            lines.append(f"INCOMPLETE DATA: required inputs missing: {missing}.")
+            lines.append("Do not score or recommend from this bundle; report what is missing.\n")
+        unavailable = [
+            f"{name} ({info.status.value})"
+            for name, info in bundle.sections.items()
+            if info.status
+            in (
+                SectionStatus.RETRIEVAL_FAILED,
+                SectionStatus.PARTIAL,
+                SectionStatus.WITHHELD_BY_SCOPE,
+            )
+        ]
+        if unavailable:
+            lines.append(f"Data not available: {', '.join(unavailable)}")
 
         if bundle.patient:
             p = bundle.patient

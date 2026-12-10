@@ -111,7 +111,7 @@ class TestToolActions:
 
 class TestGateInServer:
     async def test_denied_call_never_reaches_fhir(self, fhir_client, packager):
-        gate = ks.KillSwitchGate("agt-001", FakeAuthorizer())
+        gate = ks.KillSwitchGate("agt-001", FakeAuthorizer(allowed={"fhir.read:Condition"}))
         server = make_server(gate, fhir_client, packager)
         text = await call_tool(server, "get_patient", {"patient_id": "pt-001"})
         fhir_client.get_patient.assert_not_called()
@@ -129,11 +129,11 @@ class TestGateInServer:
     async def test_patient_context_narrowed_to_permitted_types(self, fhir_client, packager):
         auth = FakeAuthorizer(allowed={"fhir.read:Patient", "fhir.read:Condition"})
         server = make_server(ks.KillSwitchGate("agt-001", auth), fhir_client, packager)
-        text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
+        await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
         request = packager.build_context.call_args.args[0]
         assert [r.value for r in request.include_resources] == ["Patient", "Condition"]
-        assert "_withheld_by_scope" in text
-        assert "MedicationRequest" in text and "AllergyIntolerance" in text
+        withheld = packager.build_context.call_args.kwargs["withheld_by_scope"]
+        assert withheld == ["MedicationRequest", "AllergyIntolerance"]
         # Withheld types are never authorized, so they never fire AT-006.
         assert [a for _, a in auth.calls] == ["fhir.read:Patient", "fhir.read:Condition"]
 
@@ -142,8 +142,8 @@ class TestGateInServer:
         server = make_server(
             ks.KillSwitchGate("agt-001", FakeAuthorizer(allowed=allowed)), fhir_client, packager
         )
-        text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
-        assert "_withheld_by_scope" not in text
+        await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
+        assert packager.build_context.call_args.kwargs["withheld_by_scope"] == []
 
     async def test_patient_context_denied_without_patient_access(self, fhir_client, packager):
         auth = FakeAuthorizer(allowed={"fhir.read:Condition"})
@@ -155,6 +155,9 @@ class TestGateInServer:
 
     async def test_gate_error_fails_closed(self, fhir_client, packager):
         class Broken:
+            def permits(self, agent_id, action):
+                return True  # start-up succeeds; the call-time check then fails
+
             def authorize(self, agent_id, action):
                 raise RuntimeError("boom")
 
@@ -261,7 +264,12 @@ class TestEndToEndWithAKSP:
         text = await call_tool(server, "get_patient_context", {"patient_id": "pt-001"})
         request = packager.build_context.call_args.args[0]
         assert [r.value for r in request.include_resources] == ["Patient"]
-        assert "_withheld_by_scope" in text
+        assert "'success': False" not in text
+        assert packager.build_context.call_args.kwargs["withheld_by_scope"] == [
+            "Condition",
+            "MedicationRequest",
+            "AllergyIntolerance",
+        ]
         assert aksp["halts"] == []
 
     async def test_halted_agent_blocked_from_in_scope_reads(self, aksp, fhir_client, packager):

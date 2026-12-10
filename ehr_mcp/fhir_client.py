@@ -40,6 +40,16 @@ _VENDOR_SIGNATURES: list[tuple[tuple[str, ...], str]] = [
 ]
 
 
+class SearchResults(list):
+    """
+    Resources from one search page. truncated is True when the server reported
+    more results (a Bundle "next" link) than were fetched, so an absence in this
+    page does not prove an absence in the chart.
+    """
+
+    truncated: bool = False
+
+
 def identify_vendor(publisher: str, software: str, base_url: str = "") -> str:
     """Best-effort EHR vendor name from CapabilityStatement fields and base URL."""
     for text in (f"{publisher} {software}".lower(), urlparse(base_url).netloc.lower()):
@@ -59,9 +69,11 @@ class FHIRClient:
         self,
         fhir_base_url: Optional[str] = None,
         auth: Optional[SMARTBackendAuth] = None,
+        scope: Optional[str] = None,
     ):
+        """scope: SMART scopes to request; see ehr_mcp/smart_scopes.py for per-agent scopes."""
         self.fhir_base_url = (fhir_base_url or os.getenv("FHIR_BASE_URL", "")).rstrip("/")
-        self.auth = auth or SMARTBackendAuth()
+        self.auth = auth or SMARTBackendAuth(scope=scope)
         self._vendor: Optional[str] = None
 
     async def _get_headers(self) -> dict:
@@ -109,8 +121,8 @@ class FHIRClient:
             response.raise_for_status()
             return response.json()
 
-    async def search_resources(self, params: ResourceSearchParams) -> list:
-        """Search FHIR resources with standard search parameters."""
+    async def search_resources(self, params: ResourceSearchParams) -> SearchResults:
+        """Search FHIR resources (first page only); see SearchResults.truncated."""
         search_params = {"_count": str(params.count)}
 
         if params.patient_id:
@@ -128,8 +140,9 @@ class FHIRClient:
             response.raise_for_status()
             bundle = response.json()
 
-        entries = bundle.get("entry", [])
-        return [e["resource"] for e in entries if "resource" in e]
+        results = SearchResults(e["resource"] for e in bundle.get("entry", []) if "resource" in e)
+        results.truncated = any(link.get("relation") == "next" for link in bundle.get("link", []))
+        return results
 
     async def get_patient(self, patient_id: str) -> dict:
         return await self.get_resource("Patient", patient_id)
@@ -149,19 +162,28 @@ class FHIRClient:
         ))
 
     async def get_observations(
-        self, patient_id: str, count: int = 20, category: str | None = None
-    ) -> list:
+        self,
+        patient_id: str,
+        count: int = 20,
+        category: str | None = None,
+        loinc_code: str | None = None,
+    ) -> SearchResults:
         """
         Observations for a patient. category ("vital-signs" or "laboratory")
-        uses the patient+category search that US Core requires certified
-        servers to support; some servers (Epic among them) expect a category
-        on Observation searches.
+        uses the patient+category search and loinc_code the patient+code search;
+        US Core requires certified servers to support both. Some servers (Epic
+        among them) expect a category or code on Observation searches.
         """
+        extra: dict[str, str] = {}
+        if category:
+            extra["category"] = category
+        if loinc_code:
+            extra["code"] = f"http://loinc.org|{loinc_code}"
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.OBSERVATION,
             patient_id=patient_id,
             count=count,
-            additional_params={"category": category} if category else None,
+            additional_params=extra or None,
         ))
 
     async def get_allergies(self, patient_id: str, count: int = 20) -> list:

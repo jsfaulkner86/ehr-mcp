@@ -23,6 +23,12 @@ resource types the agent is permitted to read, and the withheld types are
 named in the result. Only Patient is mandatory; if the agent may not read the
 Patient resource the whole call is denied (and AT-006 fires).
 
+Also provided to the server, when AKSP offers them:
+- required_inputs(): the inputs the agent must have before it acts (data
+  contract, ehr_mcp/contract.py); missing ones are audited as INPUT_INCOMPLETE.
+- smart_scope(): read-only SMART scopes derived from the agent's permissions,
+  a second lock at the EHR (ehr_mcp/smart_scopes.py).
+
 PHI: actions carry resource types only, never patient IDs or arguments.
 """
 
@@ -37,7 +43,9 @@ from typing import Any, Protocol
 from dataclasses import dataclass, field
 
 from ehr_mcp.context_packager import parse_context_resources
+from ehr_mcp.contract import RequiredInput, parse_required_inputs
 from ehr_mcp.schemas import FHIRResourceType, PatientContextRequest
+from ehr_mcp.smart_scopes import ScopeConfigError, resolve_scope
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +93,11 @@ class GateDecision(Protocol):
 
 
 class ScopeAuthorizer(Protocol):
-    """What the gate needs from AKSP (integrations.scope_guard.ScopeGuard)."""
+    """
+    What the gate needs from AKSP (integrations.scope_guard.ScopeGuard).
+    Optional, used when present: required_inputs(agent_id) -> list[dict] and
+    record_incomplete_inputs(agent_id, missing_ids) -> audit event ID.
+    """
 
     def authorize(self, agent_id: str, action: str) -> GateDecision: ...
 
@@ -140,6 +152,35 @@ class KillSwitchGate:
         except Exception as exc:  # fail closed: no decision means no access
             logger.error("AKSP gate error on tool %s: %s", tool, type(exc).__name__)
             return GateResult(denial="Denied by AI Kill Switch Protocol: scope check unavailable.")
+
+    async def required_inputs(self) -> list[RequiredInput]:
+        """The agent's required inputs from the AKSP registry ([] if AKSP has none)."""
+        getter = getattr(self._authorizer, "required_inputs", None)
+        if getter is None:
+            return []
+        return parse_required_inputs(await asyncio.to_thread(getter, self.agent_id))
+
+    async def record_incomplete(self, missing_ids: list[str]) -> str | None:
+        """Audit missing inputs in AKSP (INPUT_INCOMPLETE). Returns the audit event ID."""
+        recorder = getattr(self._authorizer, "record_incomplete_inputs", None)
+        if recorder is None:
+            return None
+        try:
+            return await asyncio.to_thread(recorder, self.agent_id, missing_ids)
+        except Exception as exc:  # the result is still marked incomplete; say so in the log
+            logger.error("AKSP could not record incomplete inputs: %s", type(exc).__name__)
+            return None
+
+    def smart_scope(self) -> str | None:
+        """Read-only SMART scopes for this agent (see smart_scopes.py). Raises on misconfiguration."""
+        try:
+            return resolve_scope(lambda action: self._authorizer.permits(self.agent_id, action))
+        except ScopeConfigError as exc:
+            raise KillSwitchConfigError(str(exc)) from exc
+        except Exception as exc:  # fail closed: no scope decision, no server
+            raise KillSwitchConfigError(
+                f"AKSP scope check failed at start-up: {type(exc).__name__}"
+            ) from exc
 
     async def _check_patient_context(self, requested: list[FHIRResourceType]) -> GateResult:
         """Minimum necessary: narrow the requested bundle to what the agent may read."""

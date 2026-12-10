@@ -31,6 +31,8 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 | 5 | [System-to-system access with no user login](#5-system-to-system-access-with-no-user-login) | Integration team, Epic analysts, CISO | ✅ |
 | 6 | [Govern which agent can see what](#6-govern-which-agent-can-see-what) | CISO, CMIO | ✅ |
 | 7 | [Minimum necessary context for each agent](#7-minimum-necessary-context-for-each-agent) | Privacy officer | ✅ |
+| 7a | [Never score from incomplete data](#7a-never-score-from-incomplete-data) | CMIO, patient safety, clinical AI teams | ✅ |
+| 7b | [A second lock at the EHR: per-agent token scopes](#7b-a-second-lock-at-the-ehr-per-agent-token-scopes) | CISO, integration team | ✅ |
 | 8 | [Prompt-ready patient summary](#8-prompt-ready-patient-summary) | Agent developers | ✅ |
 | 9 | [Ad hoc FHIR queries for advanced agents](#9-ad-hoc-fhir-queries-for-advanced-agents) | Agent developers, privacy officer | ✅ |
 | 10 | [One agent, many EHRs](#10-one-agent-many-ehrs) | Health tech product leads | 🟡 |
@@ -60,9 +62,10 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 **What EHR-MCP does.**
 - The agent calls `get_patient_context` with `include_resources: ["Observation"]` and receives vital signs and lab results as typed records: LOINC code, value and unit, reference range, interpretation, and time taken, newest first.
 - Vitals and labs are fetched with separate US Core category searches, a form every certified EHR must support. If one category fails, the other still comes back.
-- Under AI Kill Switch Protocol enforcement, observations are included only if the agent is approved to read them; otherwise they are listed as withheld.
+- Under AI Kill Switch Protocol enforcement, observations are included only if the agent is approved to read them; otherwise the section is marked `withheld_by_scope`.
+- The agent's required inputs (for example systolic BP, heart rate and hemoglobin, each with a maximum age) are checked on every call. If any is missing the bundle says so and the agent must not score (use case 7a).
 
-**Watch for.** An empty observation list can mean "not retrieved", not "no recent vitals". Risk models should treat missing data explicitly rather than as normal.
+**Watch for.** The maximum ages are clinical decisions and need sign-off by the agent's clinical liaison.
 
 **Pairs with.** The [AI Kill Switch Protocol](https://github.com/jsfaulkner86/ai-killswitch-protocol/blob/main/docs/use-cases.md), which watches the risk model for drift after deployment (AT-004) and blocks impossible device values (AT-005).
 
@@ -117,11 +120,35 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 
 **Situation.** An agent asks for full patient context but is approved for only some of the data types in it.
 
-**What EHR-MCP does.** Under enforcement, `get_patient_context` returns only the data types the agent may read and lists the rest under `_withheld_by_scope`. Withholding data does not halt the agent. Only an agent with no access to the Patient record is refused outright.
+**What EHR-MCP does.** Under enforcement, `get_patient_context` returns only the data types the agent may read and marks the rest `withheld_by_scope`. Withholding data does not halt the agent. Only an agent with no access to the Patient record is refused outright.
 
 **Why it matters.** This applies HIPAA's minimum necessary standard (45 CFR 164.502(b)) at the point where all agent access to the EHR flows.
 
 **Evidence.** `tests/test_killswitch.py` (minimum-necessary tests)
+
+### 7a. Never score from incomplete data
+
+**Situation.** A risk agent receives a bundle with no hemoglobin. Was it never drawn, drawn yesterday, still pending, or did the lab search fail? If the agent cannot tell, it may score as if the value were normal.
+
+**What EHR-MCP does.**
+- Every section of the bundle has a status: retrieved, none returned, partial, retrieval failed, withheld by scope, or not requested.
+- Every record names the required fields it lacks (based on US Core), and nothing is filled with a default.
+- Each agent declares its required inputs in its AI Kill Switch Protocol registry entry. On every call EHR-MCP checks them, including inside blood-pressure panels, and runs a targeted search for each required lab or vital so a value is not missed because of paging or a failed category search.
+- If any input is missing, stale, preliminary or unavailable, the bundle names it with a reason and sets `agent_must_abstain`. The gap is written to the AKSP audit log. The agent is not halted: missing data is not misbehaviour.
+
+**Business value.** Turns "garbage in, garbage out" into an explicit, auditable abstention, which is what a patient safety review will ask for.
+
+**Evidence.** `ehr_mcp/contract.py` · `tests/test_contract.py` · [data contract](fhir-data-contract.md#no-silent-missing-values-schema-20)
+
+### 7b. A second lock at the EHR: per-agent token scopes
+
+**Situation.** The AT-006 gate stops out-of-scope calls inside EHR-MCP. A security review asks what happens if the gate is bypassed or misconfigured.
+
+**What EHR-MCP does.** Under enforcement, the access token is requested only for the resource types the agent may read, derived from the same registry permissions. A manually configured scope may narrow that, never widen it; the server refuses to start otherwise.
+
+**Watch for.** Some EHRs grant whatever the app registration allows regardless of the scope requested. The token is then only as narrow as the registration, so register **one client ID per agent** with only the APIs that agent needs. Confirm scope behaviour for Epic, Oracle Health, eClinicalWorks and athenahealth during each registration.
+
+**Evidence.** `ehr_mcp/smart_scopes.py` · `tests/test_contract.py` (`TestSmartScopes`)
 
 ---
 

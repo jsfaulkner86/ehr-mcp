@@ -70,20 +70,28 @@ Async FHIR R4 resource fetcher. Uses `httpx.AsyncClient`. All methods are `async
 - `get_patient(patient_id)` → raw FHIR Patient dict
 - `get_conditions(patient_id, count)` → list of Condition dicts
 - `get_medications / get_observations / get_allergies / get_encounters / get_diagnostic_reports` — same pattern
-- `search_resources(params: ResourceSearchParams)` → raw FHIR Bundle
+- `search_resources(params: ResourceSearchParams)` → `SearchResults` (a list of resources, first page only, with `.truncated` set when the server has more)
+- `get_observations(patient_id, count, category=None, loinc_code=None)` → US Core patient+category or patient+code search
 
 ### `ehr_mcp/context_packager.py`
-Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetches the requested resource types one after another; a resource that fails is logged and skipped, so the bundle can be partial. Also provides `summarize(bundle)`, which builds a plain-language summary string locally from the bundle (no external LLM call).
+Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetches the requested resource types one after another; a resource that fails is marked `retrieval_failed` in `bundle.sections`, never silently skipped. Also provides `summarize(bundle)`, which builds a plain-language summary string locally from the bundle (no external LLM call); it starts with `INCOMPLETE DATA` when the agent must abstain.
 
 **Key class:** `ClinicalContextPackager`
-- `build_context(request: PatientContextRequest)` → `ClinicalContextBundle`
+- `build_context(request, withheld_by_scope=(), required_inputs=None)` → `ClinicalContextBundle`
 - `summarize(bundle: ClinicalContextBundle)` → `str`
+
+### `ehr_mcp/contract.py`
+The data contract (schema 2.0): no silent missing values. `REQUIRED_FIELDS` per resource (US Core based), `check_record()` / `annotate_record()` set `missing_required`, `RequiredInput` (same format as the AKSP registry's `required_inputs`), and `assess_completeness()` builds `bundle.completeness`. Rules are vendor-neutral. Spec: `docs/fhir-data-contract.md`.
+
+### `ehr_mcp/smart_scopes.py`
+Per-agent SMART scopes under AKSP enforcement: read-only `system/<Type>.read` (or v2 `.rs`) for exactly the types the agent may read. `SMART_SCOPE` may narrow, never widen; the server refuses to start otherwise.
 
 ### `ehr_mcp/schemas.py`
 All Pydantic v2 models. This is the data contract layer — do not change field names without versioning.
 
 **Key models:**
-- `ClinicalContextBundle` — the primary output contract
+- `ClinicalContextBundle` — the primary output contract (`schema_version` "2.0", `sections`, `completeness`)
+- `SectionStatus`, `SectionInfo`, `MissingInput`, `Completeness` — the no-silent-missing contract
 - `PatientContextRequest` — input validation for `get_patient_context`
 - `ResourceSearchParams` — input for `search_fhir`
 - `FHIRResourceType` — enum of valid FHIR resource type strings
@@ -102,7 +110,8 @@ SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 
 # Optional
 MCP_SERVER_NAME=ehr-mcp
-MCP_SERVER_VERSION=0.1.0
+SMART_SCOPE=...                # without enforcement; under enforcement it may only narrow the derived scopes
+SMART_SCOPE_STYLE=v1           # v1 (system/X.read) or v2 (system/X.rs) for derived scopes
 OPENAI_API_KEY=your_key_here   # Only for examples/langchain_example.py; the server never calls OpenAI
 AKSP_ENFORCEMENT=disabled      # required in any PHI deployment (AT-006 scope gate)
 AKSP_AGENT_ID=agt-001          # set by the deployment, never by the agent
@@ -192,7 +201,11 @@ EHR-MCP is the shared data layer. These agents consume it:
 
 - Do not refactor the tool router in `server.py` to a registry/dispatch pattern unless tool count exceeds 15 — the current `if/elif` is intentionally readable
 - Do not add user-facing OAuth flows — this is backend services auth only
-- Do not change `ClinicalContextBundle` field names without a schema version bump
+- Do not change `ClinicalContextBundle` field names without a schema version bump (`BUNDLE_SCHEMA_VERSION` in `schemas.py`)
+- Do not fill a missing value with a default (`"unknown"`, `0`, `False`): leave it `None` and let `missing_required` name it
+- Do not swallow a fetch failure: every section must end with a status in `bundle.sections`
+- Do not add vendor-specific rules to `contract.py`; vendor differences belong in `fhir_client.py`
+- Do not let a call's `required_inputs` remove or relax the agent's registry inputs
 - Do not add synchronous `requests` calls — everything is `httpx` async
 - Do not add framework-specific imports to `server.py` — it must stay framework-agnostic
 

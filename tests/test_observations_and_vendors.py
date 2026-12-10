@@ -57,13 +57,21 @@ def fake_client(vitals=VITALS, labs=LABS, fail=None):
     client.detect_vendor = AsyncMock(return_value="Epic")
     client.get_patient = AsyncMock(return_value={"resourceType": "Patient", "id": "pt-001"})
 
-    async def get_observations(patient_id, count=20, category=None):
-        if category == fail:
+    async def get_observations(patient_id, count=20, category=None, loinc_code=None):
+        part = category or f"code:{loinc_code}"
+        if part == fail or fail == "all":
             raise RuntimeError("HTTP 400")
+        if loinc_code:
+            return [o for o in vitals + labs if o["code"]["coding"][0]["code"] == loinc_code]
         return {"vital-signs": vitals, "laboratory": labs}.get(category, [])
 
     client.get_observations = AsyncMock(side_effect=get_observations)
     return client
+
+
+OBS_REQUEST = PatientContextRequest(
+    patient_id="pt-001", include_resources=parse_context_resources(["Observation"])
+)
 
 
 class TestTypedObservationsInContext:
@@ -81,14 +89,16 @@ class TestTypedObservationsInContext:
 
     async def test_uses_us_core_category_searches(self):
         client = fake_client()
-        await ClinicalContextPackager(client)._fetch_observations("pt-001")
+        await ClinicalContextPackager(client).build_context(OBS_REQUEST)
         categories = [c.kwargs["category"] for c in client.get_observations.call_args_list]
         assert categories == ["vital-signs", "laboratory"]
 
     async def test_one_failing_category_keeps_the_other(self):
         packager = ClinicalContextPackager(fake_client(fail="laboratory"))
-        result = await packager._fetch_observations("pt-001")
-        assert {o.id for o in result} == {"hr-1", "sbp-1"}
+        bundle = await packager.build_context(OBS_REQUEST)
+        assert {o.id for o in bundle.observations} == {"hr-1", "sbp-1"}
+        section = bundle.sections["Observation"]
+        assert section.status == "partial" and section.failed_parts == ["laboratory"]
 
     async def test_no_patient_id_in_logs(self, caplog):
         packager = ClinicalContextPackager(fake_client(fail="laboratory"))
@@ -204,7 +214,8 @@ class TestGateWithObservations:
         )
         request = packager.build_context.call_args.args[0]
         assert [r.value for r in request.include_resources] == ["Patient", "Observation"]
-        assert "_withheld_by_scope" not in text
+        assert packager.build_context.call_args.kwargs["withheld_by_scope"] == []
+        assert "'success': False" not in text
 
     async def test_observations_withheld_without_permission(self):
         auth = Authorizer({"fhir.read:Patient"})
@@ -216,7 +227,8 @@ class TestGateWithObservations:
         )
         request = packager.build_context.call_args.args[0]
         assert [r.value for r in request.include_resources] == ["Patient"]
-        assert "Observation" in text  # named under _withheld_by_scope
+        assert packager.build_context.call_args.kwargs["withheld_by_scope"] == ["Observation"]
+        assert "'success': False" not in text
 
 
 class TestVendorDetection:
