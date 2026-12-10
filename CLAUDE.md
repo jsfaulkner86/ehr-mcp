@@ -70,7 +70,7 @@ Async FHIR R4 resource fetcher. Uses `httpx.AsyncClient`. All methods are `async
 - `get_patient(patient_id)` → raw FHIR Patient dict
 - `get_conditions(patient_id, count)` → list of Condition dicts
 - `get_medications / get_observations / get_allergies / get_encounters / get_diagnostic_reports` — same pattern
-- `search_resources(params: ResourceSearchParams)` → `SearchResults` (a list of resources, first page only, with `.truncated` set when the server has more)
+- `search_resources(params, max_pages=1)` → `SearchResults` (a list of resources across the pages fetched; `.truncated` set when the server still has more). Follows Bundle `next` links only on the configured host, never another, and stops on a repeated link. Context assembly passes `EHR_MCP_CONTEXT_MAX_PAGES` (default 10); single-resource tools stay first-page
 - `get_observations(patient_id, count, category=None, loinc_code=None)` → US Core patient+category or patient+code search
 
 ### `ehr_mcp/context_packager.py`

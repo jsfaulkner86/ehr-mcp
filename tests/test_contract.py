@@ -86,7 +86,7 @@ def fake_client(vitals=(), labs=(), by_code=None, fail=(), vendor="Epic", **list
     client.detect_vendor = AsyncMock(return_value=vendor)
     client.get_patient = AsyncMock(return_value=PATIENT)
 
-    async def get_observations(patient_id, count=20, category=None, loinc_code=None):
+    async def get_observations(patient_id, count=20, category=None, loinc_code=None, **_):
         part = category or f"code:{loinc_code}"
         if part in fail:
             raise RuntimeError("HTTP 503 secret detail")
