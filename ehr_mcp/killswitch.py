@@ -36,6 +36,7 @@ from typing import Any, Protocol
 
 from dataclasses import dataclass, field
 
+from ehr_mcp.context_packager import parse_context_resources
 from ehr_mcp.schemas import FHIRResourceType, PatientContextRequest
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,8 @@ logger = logging.getLogger(__name__)
 ENFORCEMENT_ENV = "AKSP_ENFORCEMENT"
 AGENT_ID_ENV = "AKSP_AGENT_ID"
 
-# Resource types get_patient_context reads: PatientContextRequest's defaults.
+# Resource types get_patient_context reads by default: PatientContextRequest's defaults.
+# Callers can ask for more with include_resources.
 PATIENT_CONTEXT_RESOURCES: list[FHIRResourceType] = list(
     PatientContextRequest.model_fields["include_resources"].default
 )
@@ -107,6 +109,17 @@ def tool_actions(tool: str, arguments: dict[str, Any]) -> list[str] | None:
     return [f"mcp.tool:{tool if _TOOL_NAME_RE.match(tool) else 'invalid'}"]
 
 
+def context_resources(arguments: dict[str, Any]) -> list[FHIRResourceType] | None:
+    """Resource types a get_patient_context call asks for; None if the request is invalid."""
+    values = arguments.get("include_resources")
+    if not values:
+        return list(PATIENT_CONTEXT_RESOURCES)
+    try:
+        return parse_context_resources(values)
+    except (TypeError, ValueError):
+        return None
+
+
 class KillSwitchGate:
     def __init__(self, agent_id: str, authorizer: ScopeAuthorizer) -> None:
         self.agent_id = agent_id
@@ -116,7 +129,10 @@ class KillSwitchGate:
         """Decide whether a tool call may proceed, before any FHIR request."""
         try:
             if tool == "get_patient_context":
-                return await self._check_patient_context()
+                requested = context_resources(arguments)
+                if requested is None:
+                    return GateResult()  # invalid arguments; the call fails before any FHIR request
+                return await self._check_patient_context(requested)
             actions = tool_actions(tool, arguments)
             if actions is None:
                 return GateResult()
@@ -125,11 +141,11 @@ class KillSwitchGate:
             logger.error("AKSP gate error on tool %s: %s", tool, type(exc).__name__)
             return GateResult(denial="Denied by AI Kill Switch Protocol: scope check unavailable.")
 
-    async def _check_patient_context(self) -> GateResult:
-        """Minimum necessary: narrow the bundle to what the agent may read."""
+    async def _check_patient_context(self, requested: list[FHIRResourceType]) -> GateResult:
+        """Minimum necessary: narrow the requested bundle to what the agent may read."""
         permitted: list[FHIRResourceType] = []
         withheld: list[str] = []
-        for resource in PATIENT_CONTEXT_RESOURCES:
+        for resource in requested:
             action = f"fhir.read:{resource.value}"
             if await asyncio.to_thread(self._authorizer.permits, self.agent_id, action):
                 permitted.append(resource)

@@ -17,12 +17,36 @@ import os
 import logging
 from typing import Optional
 
+from urllib.parse import urlparse
+
 import httpx
 
 from ehr_mcp.auth import SMARTBackendAuth
 from ehr_mcp.schemas import FHIRResourceType, ResourceSearchParams
 
 logger = logging.getLogger(__name__)
+
+
+# (match terms, display name), checked in order against the CapabilityStatement
+# publisher and software name, then the base URL host. Vendors publish no fixed
+# identifier, so this is best effort; an unmatched server is reported as unknown.
+_VENDOR_SIGNATURES: list[tuple[tuple[str, ...], str]] = [
+    (("epic",), "Epic"),
+    (("cerner", "oracle"), "Oracle Health (Cerner)"),
+    (("eclinicalworks", "healow"), "eClinicalWorks"),
+    (("athenahealth", "athenanet", "athena"), "athenahealth"),
+    (("meditech",), "Meditech"),
+    (("hapi",), "HAPI FHIR"),
+]
+
+
+def identify_vendor(publisher: str, software: str, base_url: str = "") -> str:
+    """Best-effort EHR vendor name from CapabilityStatement fields and base URL."""
+    for text in (f"{publisher} {software}".lower(), urlparse(base_url).netloc.lower()):
+        for terms, name in _VENDOR_SIGNATURES:
+            if any(t in text for t in terms):
+                return name
+    return "Unknown FHIR R4 Server"
 
 
 class FHIRClient:
@@ -65,20 +89,9 @@ class FHIRClient:
                 )
                 if response.status_code == 200:
                     meta = response.json()
-                    publisher = meta.get("publisher", "").lower()
-                    software = meta.get("software", {}).get("name", "").lower()
-                    combined = publisher + software
-
-                    if "epic" in combined:
-                        self._vendor = "Epic"
-                    elif "cerner" in combined or "oracle" in combined:
-                        self._vendor = "Oracle Health (Cerner)"
-                    elif "meditech" in combined:
-                        self._vendor = "Meditech"
-                    elif "hapi" in combined:
-                        self._vendor = "HAPI FHIR"
-                    else:
-                        self._vendor = "Unknown FHIR R4 Server"
+                    publisher = (meta.get("publisher") or "").lower()
+                    software = ((meta.get("software") or {}).get("name") or "").lower()
+                    self._vendor = identify_vendor(publisher, software, self.fhir_base_url)
         except Exception as e:
             logger.warning(f"Vendor detection failed: {e}")
             self._vendor = "Unknown"
@@ -135,11 +148,20 @@ class FHIRClient:
             count=count,
         ))
 
-    async def get_observations(self, patient_id: str, count: int = 20) -> list:
+    async def get_observations(
+        self, patient_id: str, count: int = 20, category: str | None = None
+    ) -> list:
+        """
+        Observations for a patient. category ("vital-signs" or "laboratory")
+        uses the patient+category search that US Core requires certified
+        servers to support; some servers (Epic among them) expect a category
+        on Observation searches.
+        """
         return await self.search_resources(ResourceSearchParams(
             resource_type=FHIRResourceType.OBSERVATION,
             patient_id=patient_id,
             count=count,
+            additional_params={"category": category} if category else None,
         ))
 
     async def get_allergies(self, patient_id: str, count: int = 20) -> list:

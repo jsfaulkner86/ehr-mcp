@@ -160,12 +160,18 @@ make test
 
 ## EHR Compatibility
 
+Design and test for all four: **Epic, Oracle Health (Cerner), eClinicalWorks and athenahealth**. Never assume Epic-only behaviour.
+
 | Platform | Status |
 |---|---|
-| Epic (Sandbox) | ✅ Tested |
-| Cerner (Oracle Health) | 🔲 Planned |
-| Meditech Expanse | 🔲 Planned |
+| Epic | ✅ Manually tested in sandbox; vendor detected |
+| Oracle Health (Cerner) | 🔲 Vendor detected; untested. Some system accounts use client secrets, which EHR-MCP does not support yet |
+| eClinicalWorks | 🔲 Vendor detected; untested. Per-practice activation |
+| athenahealth | 🔲 Vendor detected; untested |
+| Meditech Expanse | 🔲 Vendor detected; planned |
 | Any FHIR R4 server | ✅ Via `FHIR_BASE_URL` |
+
+Vendor detection lives in `identify_vendor()` in `fhir_client.py`. Observation searches must send a US Core `category` (`vital-signs`, `laboratory`); some vendors reject searches without one.
 
 Epic sandbox: [fhir.epic.com](https://fhir.epic.com) — free dev registration.
 

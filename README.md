@@ -100,11 +100,11 @@ flowchart TD
 
 | Tool | FHIR Resource(s) | Description |
 |---|---|---|
-| `get_patient_context` | Bundle (all) | Full clinical context bundle — the primary tool for any workflow agent |
+| `get_patient_context` | Bundle | Full clinical context bundle, the primary tool for any workflow agent. Default: Patient, Condition, MedicationRequest, AllergyIntolerance. Add `Observation` (typed vitals and labs, newest first), `Encounter` or `DiagnosticReport` with `include_resources` |
 | `get_patient` | `Patient` | Demographics, identifiers, contact info |
 | `get_conditions` | `Condition` | Active diagnoses with ICD-10 codes |
 | `get_medications` | `MedicationRequest` | Active prescriptions with dosage and prescriber |
-| `get_observations` | `Observation` | Labs and vitals with LOINC codes and values |
+| `get_observations` | `Observation` | Labs and vitals with LOINC codes and values. Optional `category`: `vital-signs` or `laboratory` (some EHRs require it) |
 | `get_allergies` | `AllergyIntolerance` | Allergy list with reaction severity |
 | `get_encounters` | `Encounter` | Visit history with type, class, and dates |
 | `get_diagnostic_reports` | `DiagnosticReport` | Imaging, pathology, and procedure reports |
@@ -146,12 +146,16 @@ EHR-MCP implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-a
 
 ## EHR Compatibility
 
-| EHR Platform | FHIR R4 | SMART Backend Services | Status |
-|---|:---:|:---:|---|
-| Epic | ✅ | ✅ | Sandbox tested |
-| Cerner (Oracle Health) | ✅ | ✅ | Planned |
-| Meditech Expanse | ✅ | ✅ | Planned |
-| Any FHIR R4 Server | ✅ | ✅ | Via `FHIR_BASE_URL` |
+| EHR | Market | FHIR R4 API | Backend (system-to-system) login | EHR-MCP status |
+|---|---|:---:|---|---|
+| **Epic** | Hospitals and ambulatory | ✅ | SMART Backend Services, RS384 JWT: supported by EHR-MCP | Vendor detected. Manually tested against the Epic sandbox |
+| **Oracle Health** (Cerner) | Hospitals | ✅ | System accounts in Oracle's Code Console. Oracle's docs describe client secrets for confidential apps; JWT assertions are reported by developers but not confirmed here | Vendor detected. Not yet tested. **Gap:** EHR-MCP supports JWT login only, not client secrets |
+| **eClinicalWorks** | Ambulatory | ✅ | Backend apps register on the eCW developer portal and are activated per practice. JWT login per third-party guides, not confirmed here | Vendor detected. Not yet tested |
+| **athenahealth** | Ambulatory | ✅ | JWT client assertion per third-party API listings, not confirmed against athenahealth's docs | Vendor detected. Not yet tested |
+| Meditech Expanse | Hospitals | ✅ | Not yet researched | Vendor detected. Planned |
+| Any FHIR R4 server | — | ✅ | SMART Backend Services | Via `FHIR_BASE_URL` |
+
+All four major vendors offer certified FHIR R4 APIs. **How a backend app logs in, and whether it may read one patient's chart with system-level access, varies by vendor and must be confirmed during each registration.** Ambulatory vendors such as eClinicalWorks and athenahealth typically need per-practice activation and practice-specific endpoints, so plan one configuration per practice.
 
 ---
 
@@ -347,7 +351,8 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 |---|---|---|
 | Epic FHIR rate limiting or a slow resource | Bundle assembly delays or gaps under load | Per-request timeouts (30 s). In `get_patient_context` a failed resource is skipped and the rest of the bundle is returned. No automatic retry or backoff yet (roadmap) |
 | RS384 token expiry during long agent session | Silent FHIR auth failure | Cached token refreshed automatically 60 seconds before it expires |
-| Vendor FHIR quirks (non-standard resource shapes) | Normalization failures | Vendor-specific adapters in roadmap; current Epic validation tested |
+| Vendor FHIR quirks (non-standard resource shapes, required search parameters) | Normalization failures or rejected searches | Observation searches use the US Core patient+category form that certified EHRs must support. Vendor-specific adapters on the roadmap; only Epic has been tested so far |
+| Vendor login differences (JWT vs client secret) | Cannot obtain a token | JWT login only today; client-secret support needed for some Oracle Health registrations (roadmap) |
 | Agent requests data outside its approved scope | Unauthorized PHI access | `AKSP_ENFORCEMENT=required`: AT-006 gate denies the call before any FHIR request and halts the agent |
 | PHI in raw `search_fhir` output | Unmasked PHI reaching agent | Route through [`healthcare-compliance-guardrail`](https://github.com/jsfaulkner86/healthcare-compliance-guardrail) for PHI-safe delivery |
 
@@ -358,7 +363,8 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 - [ ] Epic FHIR sandbox end-to-end integration test suite
 - [ ] Bidirectional write support (`Task`, `Communication`, `ServiceRequest`)
 - [ ] `Coverage` + `Claim` tools for prior auth workflows
-- [ ] Cerner (Oracle Health) validation
+- [ ] Oracle Health, eClinicalWorks and athenahealth sandbox validation
+- [ ] Client-secret login (some Oracle Health system accounts)
 - [ ] OpenAPI spec for REST-based agent integration
 - [ ] Retry with backoff for rate-limited (HTTP 429) and transient FHIR errors
 

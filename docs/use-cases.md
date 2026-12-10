@@ -25,7 +25,7 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 | # | Use case | Who cares most | Status |
 |---|---|---|---|
 | 1 | [Give a new agent EHR access without a custom integration](#1-give-a-new-agent-ehr-access-without-a-custom-integration) | Product and engineering leads | ✅ |
-| 2 | [Postpartum hemorrhage risk scoring from live vitals and labs](#2-postpartum-hemorrhage-risk-scoring-from-live-vitals-and-labs) | Obstetric quality, clinical AI teams | 🟡 |
+| 2 | [Postpartum hemorrhage risk scoring from live vitals and labs](#2-postpartum-hemorrhage-risk-scoring-from-live-vitals-and-labs) | Obstetric quality, clinical AI teams | ✅ |
 | 3 | [Clinical triage with full patient context](#3-clinical-triage-with-full-patient-context) | Clinical informatics | ✅ |
 | 4 | [Prior authorization research](#4-prior-authorization-research) | Revenue cycle | 🟡 |
 | 5 | [System-to-system access with no user login](#5-system-to-system-access-with-no-user-login) | Integration team, Epic analysts, CISO | ✅ |
@@ -57,9 +57,12 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 
 **Situation.** A PPH risk-scoring agent needs current vitals and labs for patients on the labor and delivery unit.
 
-**What EHR-MCP does.** `get_observations` returns the patient's Observation resources (vitals and labs, with LOINC codes and values) as FHIR.
+**What EHR-MCP does.**
+- The agent calls `get_patient_context` with `include_resources: ["Observation"]` and receives vital signs and lab results as typed records: LOINC code, value and unit, reference range, interpretation, and time taken, newest first.
+- Vitals and labs are fetched with separate US Core category searches, a form every certified EHR must support. If one category fails, the other still comes back.
+- Under AI Kill Switch Protocol enforcement, observations are included only if the agent is approved to read them; otherwise they are listed as withheld.
 
-**Gap.** A typed observation model exists, but it is only used inside `get_patient_context`, and that tool's default set does not include observations. Letting agents request observations in the typed bundle is a small change.
+**Watch for.** An empty observation list can mean "not retrieved", not "no recent vitals". Risk models should treat missing data explicitly rather than as normal.
 
 **Pairs with.** The [AI Kill Switch Protocol](https://github.com/jsfaulkner86/ai-killswitch-protocol/blob/main/docs/use-cases.md), which watches the risk model for drift after deployment (AT-004) and blocks impossible device values (AT-005).
 
@@ -146,9 +149,9 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 
 **Situation.** A health tech company sells the same agent to health systems on different EHRs.
 
-**What EHR-MCP does.** It points at any FHIR R4 server through `FHIR_BASE_URL`, and detects the vendor (Epic, Oracle Health, Meditech) from the server's capability statement.
+**What EHR-MCP does.** It points at any FHIR R4 server through `FHIR_BASE_URL`, and identifies the vendor (Epic, Oracle Health, eClinicalWorks, athenahealth, Meditech) from the server's capability statement or address. Searches use standard US Core forms, so they work across certified EHRs.
 
-**Gap.** Vendor-specific normalization is validated for Epic only. Oracle Health and Meditech validation is planned.
+**Gap.** Only Epic has been tested. Oracle Health, eClinicalWorks and athenahealth are untested, and backend login differs by vendor: some Oracle Health system accounts use client secrets, which EHR-MCP does not yet support. eClinicalWorks and athenahealth serve mostly ambulatory practices, where each practice typically needs its own activation and endpoint. See the README's EHR compatibility table.
 
 ---
 

@@ -30,6 +30,35 @@ from ehr_mcp.schemas import (
 
 logger = logging.getLogger(__name__)
 
+# Resource types build_context can assemble, and the helper that validates a request for them.
+CONTEXT_RESOURCE_TYPES = [
+    "Patient",
+    "Condition",
+    "MedicationRequest",
+    "AllergyIntolerance",
+    "Observation",
+    "Encounter",
+    "DiagnosticReport",
+]
+
+
+def parse_context_resources(values: list) -> list[FHIRResourceType]:
+    """
+    Validate an include_resources request. Patient is always included: the
+    bundle is about one patient. Raises ValueError on unsupported types.
+    """
+    unsupported = [v for v in values if v not in CONTEXT_RESOURCE_TYPES]
+    if unsupported:
+        raise ValueError(f"Unsupported include_resources: {unsupported}")
+    resources = [FHIRResourceType(v) for v in dict.fromkeys(values)]
+    if FHIRResourceType.PATIENT not in resources:
+        resources.insert(0, FHIRResourceType.PATIENT)
+    return resources
+
+
+# Observation categories fetched for the context bundle (US Core category codes).
+OBSERVATION_CATEGORIES = ("vital-signs", "laboratory")
+
 
 class ClinicalContextPackager:
     """
@@ -42,7 +71,10 @@ class ClinicalContextPackager:
 
     async def build_context(self, request: PatientContextRequest) -> ClinicalContextBundle:
         """Build a fully typed clinical context bundle for a patient."""
-        logger.info(f"Building clinical context for patient {request.patient_id}")
+        # No patient_id in logs (CLAUDE.md PHI rules).
+        logger.info(
+            "Building clinical context: %s", ",".join(r.value for r in request.include_resources)
+        )
 
         vendor = await self.client.detect_vendor()
         bundle = ClinicalContextBundle(
@@ -70,8 +102,7 @@ class ClinicalContextPackager:
                     bundle.allergies = [AllergyResource.from_fhir(r) for r in raws]
 
                 elif resource_type == FHIRResourceType.OBSERVATION:
-                    raws = await self.client.get_observations(request.patient_id)
-                    bundle.observations = [ObservationResource.from_fhir(r) for r in raws]
+                    bundle.observations = await self._fetch_observations(request.patient_id)
 
                 elif resource_type == FHIRResourceType.ENCOUNTER:
                     raws = await self.client.get_encounters(request.patient_id)
@@ -79,12 +110,15 @@ class ClinicalContextPackager:
 
                 elif resource_type == FHIRResourceType.DIAGNOSTIC_REPORT:
                     raws = await self.client.get_diagnostic_reports(request.patient_id)
-                    bundle.diagnostic_reports = [DiagnosticReportResource.from_fhir(r) for r in raws]
+                    bundle.diagnostic_reports = [
+                        DiagnosticReportResource.from_fhir(r) for r in raws
+                    ]
 
             except Exception as e:
                 logger.warning(
-                    f"Failed to fetch {resource_type.value} "
-                    f"for patient {request.patient_id}: {e}"
+                    "Failed to fetch %s for context bundle: %s",
+                    resource_type.value,
+                    type(e).__name__,
                 )
 
         logger.info(
@@ -95,6 +129,28 @@ class ClinicalContextPackager:
             f"{len(bundle.observations)} observations"
         )
         return bundle
+
+    async def _fetch_observations(self, patient_id: str) -> list[ObservationResource]:
+        """
+        Vital signs and laboratory results, newest first. Uses one patient+category
+        search per category (the search US Core requires servers to support),
+        so it works on servers that reject an Observation search without a
+        category. A category that fails is skipped; the other is still returned.
+        """
+        observations: list[ObservationResource] = []
+        for category in OBSERVATION_CATEGORIES:
+            try:
+                raws = await self.client.get_observations(patient_id, category=category)
+            except Exception as e:
+                logger.warning(
+                    "Failed to fetch %s observations for context bundle: %s",
+                    category,
+                    type(e).__name__,
+                )
+                continue
+            observations.extend(ObservationResource.from_fhir(r) for r in raws)
+        observations.sort(key=lambda o: o.effective_date_time or o.issued or "", reverse=True)
+        return observations
 
     def summarize(self, bundle: ClinicalContextBundle) -> str:
         """
@@ -117,7 +173,11 @@ class ClinicalContextPackager:
 
         if bundle.conditions:
             active = [c for c in bundle.conditions if c.is_active]
-            label = f"Active Conditions ({len(active)})" if active else f"Conditions ({len(bundle.conditions)})"
+            label = (
+                f"Active Conditions ({len(active)})"
+                if active
+                else f"Conditions ({len(bundle.conditions)})"
+            )
             lines.append(f"\n{label}:")
             display_list = active[:10] if active else bundle.conditions[:10]
             for c in display_list:
@@ -126,7 +186,11 @@ class ClinicalContextPackager:
 
         if bundle.medications:
             active_meds = [m for m in bundle.medications if m.status == "active"]
-            label = f"Active Medications ({len(active_meds)})" if active_meds else f"Medications ({len(bundle.medications)})"
+            label = (
+                f"Active Medications ({len(active_meds)})"
+                if active_meds
+                else f"Medications ({len(bundle.medications)})"
+            )
             lines.append(f"\n{label}:")
             display_list = active_meds[:10] if active_meds else bundle.medications[:10]
             for m in display_list:

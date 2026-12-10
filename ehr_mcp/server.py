@@ -28,7 +28,11 @@ from mcp.server.stdio import stdio_server
 from mcp import types
 
 from ehr_mcp.fhir_client import FHIRClient
-from ehr_mcp.context_packager import ClinicalContextPackager
+from ehr_mcp.context_packager import (
+    CONTEXT_RESOURCE_TYPES,
+    ClinicalContextPackager,
+    parse_context_resources,
+)
 from ehr_mcp.killswitch import KillSwitchGate, gate_from_env
 from ehr_mcp.schemas import (
     PatientContextRequest,
@@ -38,6 +42,7 @@ from ehr_mcp.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
 
 _GATE_FROM_ENV = object()
 
@@ -75,6 +80,16 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                             "type": "boolean",
                             "description": "Include a plain-language clinical summary string",
                             "default": True,
+                        },
+                        "include_resources": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": CONTEXT_RESOURCE_TYPES},
+                            "description": (
+                                "Resource types to include. Default: Patient, Condition, "
+                                "MedicationRequest, AllergyIntolerance. Add Observation for "
+                                "vital signs and labs (typed, newest first), Encounter or "
+                                "DiagnosticReport as the workflow needs."
+                            ),
                         },
                     },
                     "required": ["patient_id"],
@@ -117,12 +132,20 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
             ),
             types.Tool(
                 name="get_observations",
-                description="Retrieve observations (labs, vitals) for a patient.",
+                description=(
+                    "Retrieve observations (labs, vitals) for a patient. Set category to "
+                    "'vital-signs' or 'laboratory'; some EHRs require it."
+                ),
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "patient_id": {"type": "string"},
                         "count": {"type": "integer", "default": 20},
+                        "category": {
+                            "type": "string",
+                            "enum": ["vital-signs", "laboratory"],
+                            "description": "US Core Observation category",
+                        },
                     },
                     "required": ["patient_id"],
                 },
@@ -201,6 +224,10 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
         try:
             if name == "get_patient_context":
                 request = PatientContextRequest(patient_id=arguments["patient_id"])
+                if arguments.get("include_resources"):
+                    request.include_resources = parse_context_resources(
+                        arguments["include_resources"]
+                    )
                 if scope is not None and scope.include_resources is not None:
                     # AKSP minimum necessary: only the resource types this agent may read.
                     request.include_resources = scope.include_resources
@@ -233,7 +260,9 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
 
             elif name == "get_observations":
                 data = await fhir_client.get_observations(
-                    arguments["patient_id"], arguments.get("count", 20)
+                    arguments["patient_id"],
+                    arguments.get("count", 20),
+                    category=arguments.get("category"),
                 )
                 return [types.TextContent(type="text", text=str(data))]
 

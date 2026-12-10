@@ -13,6 +13,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **AI Kill Switch Protocol enforcement (AT-006).** With `AKSP_ENFORCEMENT=required`, every tool call is checked against the agent's permissions in the AKSP agent registry before any FHIR request. Out-of-scope calls are refused, never reach the EHR, and halt the agent with a security alert. Fails closed: a gate error denies, and the server will not start if enforcement is required but not configured. Off by default for local development. Optional install: `ehr-mcp[killswitch]`.
 - **Minimum necessary for `get_patient_context`.** Under enforcement, the bundle contains only the resource types the agent is permitted to read; withheld types are listed in `_withheld_by_scope` and do not halt the agent.
 
+### Added
+- **Typed vitals and labs in patient context.** `get_patient_context` takes `include_resources`; with `Observation` it returns typed vital signs and lab results, newest first. Closes the gap for risk-scoring agents such as PPH.
+- `get_observations` takes an optional US Core `category` (`vital-signs`, `laboratory`); context assembly always searches by category, which some EHRs require.
+- Vendor detection for **eClinicalWorks** and **athenahealth**, alongside Epic, Oracle Health and Meditech, with a fallback to the server address.
+
+### Fixed — PHI
+- Context assembly no longer writes `patient_id` or exception text to the logs.
+
 ### Added — documentation
 - `docs/use-cases.md`: 11 use cases for reviewers, each with an implemented / partial / roadmap status. Linked from the README.
 
