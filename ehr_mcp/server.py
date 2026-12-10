@@ -29,6 +29,7 @@ from mcp import types
 
 from ehr_mcp.fhir_client import FHIRClient
 from ehr_mcp.context_packager import ClinicalContextPackager
+from ehr_mcp.killswitch import KillSwitchGate, gate_from_env
 from ehr_mcp.schemas import (
     PatientContextRequest,
     ResourceSearchParams,
@@ -38,8 +39,16 @@ from ehr_mcp.schemas import (
 
 logger = logging.getLogger(__name__)
 
+_GATE_FROM_ENV = object()
 
-def create_server() -> Server:
+
+def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Server:
+    """
+    Build the MCP server. gate: AKSP AT-006 scope gate; by default built from
+    the environment (see ehr_mcp/killswitch.py). Pass None to disable explicitly.
+    """
+    if gate is _GATE_FROM_ENV:
+        gate = gate_from_env()
     server_name = os.getenv("MCP_SERVER_NAME", "ehr-mcp")
     server_version = os.getenv("MCP_SERVER_VERSION", "0.1.0")
 
@@ -181,6 +190,13 @@ def create_server() -> Server:
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+        # AKSP AT-006: scope check before any EHR access. A denied call never reaches FHIR.
+        if gate is not None:
+            denial = await gate.check(name, arguments or {})
+            if denial is not None:
+                result = MCPToolResult(success=False, error=denial)
+                return [types.TextContent(type="text", text=str(result.model_dump()))]
+
         try:
             if name == "get_patient_context":
                 request = PatientContextRequest(patient_id=arguments["patient_id"])

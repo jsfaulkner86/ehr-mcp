@@ -270,7 +270,17 @@ SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 MCP_SERVER_NAME=ehr-mcp
 MCP_SERVER_VERSION=0.1.0
 OPENAI_API_KEY=your_key_here   # Only required for summary generation
+AKSP_ENFORCEMENT=required      # AI Kill Switch Protocol scope gate (see below)
+AKSP_AGENT_ID=agt-001          # the registered agent this server instance serves
 ```
+
+### AI Kill Switch Protocol enforcement
+
+With `AKSP_ENFORCEMENT=required`, every tool call is checked against the calling agent's permissions in the [AI Kill Switch Protocol](https://github.com/jsfaulkner86/ai-killswitch-protocol) agent registry **before** any FHIR request is made (trigger AT-006). An out-of-scope call is refused, never reaches the EHR, halts the agent and raises a security alert.
+
+- Run one EHR-MCP instance per agent and set `AKSP_AGENT_ID` in its deployment config. The agent never supplies its own identity.
+- `get_patient_context` reads seven resource types; the agent must be permitted all of them, or use the single-resource tools.
+- With enforcement required, the server refuses to start if the AKSP package or `AKSP_AGENT_ID` is missing. The default (`disabled`) is for local development only.
 
 **Epic FHIR Sandbox:** [fhir.epic.com](https://fhir.epic.com) — free registration, full R4 resource access for development.
 
@@ -332,6 +342,7 @@ Production healthcare AI needs an honest failure mode table. Here’s mine.
 | Epic FHIR rate limiting | Bundle assembly delays under load | Exponential backoff + per-resource timeout handling |
 | RS384 token expiry during long agent session | Silent FHIR auth failure | Pre-expiry token refresh with 5-min rotation buffer |
 | Vendor FHIR quirks (non-standard resource shapes) | Normalization failures | Vendor-specific adapters in roadmap; current Epic validation tested |
+| Agent requests data outside its approved scope | Unauthorized PHI access | `AKSP_ENFORCEMENT=required`: AT-006 gate denies the call before any FHIR request and halts the agent |
 | PHI in raw `search_fhir` output | Unmasked PHI reaching agent | Route through [`healthcare-compliance-guardrail`](https://github.com/jsfaulkner86/healthcare-compliance-guardrail) for PHI-safe delivery |
 
 ---

@@ -104,6 +104,9 @@ SMART_PRIVATE_KEY_PATH=./keys/private_key.pem
 MCP_SERVER_NAME=ehr-mcp
 MCP_SERVER_VERSION=0.1.0
 OPENAI_API_KEY=your_key_here   # Only for AI-generated clinical summaries
+AKSP_ENFORCEMENT=disabled      # required in any PHI deployment (AT-006 scope gate)
+AKSP_AGENT_ID=agt-001          # set by the deployment, never by the agent
+AKSP_AGENT_REGISTRY_PATH=...   # AKSP agents/agent-registry.yaml
 ```
 
 Copy `.env.example` to `.env`. Never commit `.env` or private key files.
@@ -147,6 +150,7 @@ make test
 
 - Do **not** log `patient_id`, resource content, or any clinical data at INFO level or above
 - Do **not** add any caching layer that persists PHI to disk
+- Every tool call passes the AI Kill Switch Protocol AT-006 gate (`ehr_mcp/killswitch.py`) at the top of `call_tool`, before any FHIR request. Keep it first. A new tool needs an entry in `TOOL_RESOURCES` or it is denied as out of scope. Never put patient IDs or arguments into a gate action.
 - The `search_fhir` tool returns raw FHIR — route through `healthcare-compliance-guardrail` in production pipelines
 - Private key files (`*.pem`) must never be committed — `.gitignore` enforces this
 - All Bearer tokens are in-memory only and expire; do not persist them
