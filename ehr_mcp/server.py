@@ -19,18 +19,24 @@ Available Tools:
   - search_fhir             : Raw FHIR search (advanced use)
 """
 
+import asyncio
 import json
 import logging
 import os
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 from pydantic import ValidationError
 
 from mcp.server import Server
+from mcp.server.stdio import stdio_server
 from mcp import types
 
 from ehr_mcp import __version__
+from ehr_mcp.audit import AuditContext, AuditLog, audit_from_env
 from ehr_mcp.auth import ConfigurationError
 from ehr_mcp.fhir_client import FHIRClient
 from ehr_mcp.context_packager import (
@@ -39,7 +45,7 @@ from ehr_mcp.context_packager import (
     parse_context_resources,
 )
 from ehr_mcp.contract import RequiredInput, parse_required_inputs, required_resource_types
-from ehr_mcp.killswitch import KillSwitchGate, gate_from_env
+from ehr_mcp.killswitch import TOOL_RESOURCES, KillSwitchGate, gate_from_env
 from ehr_mcp.schemas import (
     PatientContextRequest,
     ResourceSearchParams,
@@ -125,10 +131,29 @@ def _error_message(e: Exception) -> str:
     return f"Internal error ({type(e).__name__})"
 
 
-def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Server:
+def _requested_types(name: str, arguments: dict) -> list[str]:
+    """Resource types a call asks for, for the audit record (before the gate narrows them)."""
+    if name == "search_fhir":
+        value = arguments.get("resource_type")
+        return [value] if value in {t.value for t in FHIRResourceType} else []
+    if name == "get_patient_context" and isinstance(arguments.get("include_resources"), list):
+        return [r for r in arguments["include_resources"] if r in CONTEXT_RESOURCE_TYPES]
+    return [r.value for r in TOOL_RESOURCES.get(name, [])]
+
+
+def _failure_outcome(e: Exception) -> str:
+    return "invalid" if isinstance(e, (ValidationError, KeyError)) else "error"
+
+
+def create_server(
+    gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV,
+    audit: AuditLog | None = None,
+) -> Server:
     """
     Build the MCP server. gate: AKSP AT-006 scope gate; by default built from
     the environment (see ehr_mcp/killswitch.py). Pass None to disable explicitly.
+    audit: where tool-call audit records go; by default built from the
+    environment (see ehr_mcp/audit.py).
     """
     if gate is _GATE_FROM_ENV:
         gate = gate_from_env()
@@ -137,7 +162,21 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
     server_name = os.getenv("MCP_SERVER_NAME", "ehr-mcp")
     server_version = os.getenv("MCP_SERVER_VERSION", __version__)
 
-    server = Server(server_name, version=server_version)
+    if audit is None:
+        audit = audit_from_env(
+            agent_id=gate.agent_id if gate is not None else None,
+            server_version=server_version,
+        )
+    audit_log: AuditLog = audit
+
+    @asynccontextmanager
+    async def lifespan(_: Server) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await fhir_client.aclose()  # the shared connection pool
+
+    server = Server(server_name, version=server_version, lifespan=lifespan)
     # Second lock: under AKSP the token itself is scoped to the agent's permissions.
     fhir_client = FHIRClient(scope=gate.smart_scope() if gate is not None else None)
     packager = ClinicalContextPackager(fhir_client)
@@ -318,7 +357,34 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+        """Every call, whatever its outcome, leaves one audit record (ehr_mcp/audit.py)."""
         arguments = arguments or {}
+        started = time.monotonic()
+        ctx = AuditContext(resource_types=_requested_types(name, arguments))
+        try:
+            result = await handle(name, arguments, ctx)
+        except Exception as e:  # outside the dispatch's own handling, e.g. the AKSP registry
+            logger.error("Tool %s failed: %s", name, type(e).__name__)
+            result = fail(ctx, "error", _error_message(e))
+        except BaseException:  # cancelled: record it, then let it propagate
+            ctx.outcome, ctx.error = "error", "Cancelled"
+            audit_log.record(name, ctx, arguments.get("patient_id"), started)
+            raise
+        written = audit_log.record(name, ctx, arguments.get("patient_id"), started)
+        if not written and audit_log.required and ctx.outcome in {"success", "incomplete"}:
+            return _error("Audit record could not be written; result withheld")
+        return result
+
+    def ok(ctx: AuditContext, data: Any) -> list[types.TextContent]:
+        ctx.outcome = "success"
+        ctx.record_count = len(data) if isinstance(data, list) else 1
+        return _text(data)
+
+    def fail(ctx: AuditContext, outcome: str, message: str) -> list[types.TextContent]:
+        ctx.outcome, ctx.error = outcome, message
+        return _error(message)
+
+    async def handle(name: str, arguments: dict, ctx: AuditContext) -> list[types.TextContent]:
         required: list[RequiredInput] = []
         if name == "get_patient_context":
             try:
@@ -329,14 +395,15 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                 arguments = _widen_for_inputs(arguments, required)
             except ValueError as e:
                 detail = _validation_problems(e) if isinstance(e, ValidationError) else str(e)
-                return _error(f"Invalid required_inputs: {detail}")
+                return fail(ctx, "invalid", f"Invalid required_inputs: {detail}")
 
         # AKSP AT-006: scope check before any EHR access. A denied call never reaches FHIR.
         scope = None
         if gate is not None:
             scope = await gate.check(name, arguments)
             if scope.denial is not None:
-                return _error(scope.denial)
+                ctx.aksp_audit_id = scope.audit_event_id
+                return fail(ctx, "denied", scope.denial)
 
         try:
             if name == "get_patient_context":
@@ -363,23 +430,28 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                 if include_summary:
                     payload["_summary"] = packager.summarize(bundle)
 
+                ctx.resource_types = [r.value for r in request.include_resources]
+                ctx.sections = {k: v.status.value for k, v in bundle.sections.items()}
+                ctx.aksp_audit_id = bundle.completeness.audit_event_id
+                ctx.record_count = sum(v.count for v in bundle.sections.values())
+                ctx.outcome = "success" if bundle.completeness.complete else "incomplete"
                 return _text(payload)
 
             elif name == "get_patient":
                 data: dict | list = await fhir_client.get_patient(arguments["patient_id"])
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "get_conditions":
                 data = await fhir_client.get_conditions(
                     arguments["patient_id"], arguments.get("count", 20)
                 )
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "get_medications":
                 data = await fhir_client.get_medications(
                     arguments["patient_id"], arguments.get("count", 20)
                 )
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "get_observations":
                 data = await fhir_client.get_observations(
@@ -387,25 +459,25 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                     arguments.get("count", 20),
                     category=arguments.get("category"),
                 )
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "get_allergies":
                 data = await fhir_client.get_allergies(
                     arguments["patient_id"], arguments.get("count", 20)
                 )
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "get_encounters":
                 data = await fhir_client.get_encounters(
                     arguments["patient_id"], arguments.get("count", 10)
                 )
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "get_diagnostic_reports":
                 data = await fhir_client.get_diagnostic_reports(
                     arguments["patient_id"], arguments.get("count", 10)
                 )
-                return _text(data)
+                return ok(ctx, data)
 
             elif name == "search_fhir":
                 # Validation applies the search policy (ehr_mcp/search_policy.py).
@@ -416,10 +488,10 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                     additional_params=arguments.get("additional_params"),
                 )
                 data = await fhir_client.search_resources(params)
-                return _text(data)
+                return ok(ctx, data)
 
             else:
-                return _error(f"Unknown tool: {name}")
+                return fail(ctx, "invalid", f"Unknown tool: {name}")
 
         except Exception as e:
             message = _error_message(e)
@@ -429,6 +501,26 @@ def create_server(gate: "KillSwitchGate | None | object" = _GATE_FROM_ENV) -> Se
                 name,
                 message if isinstance(e, (httpx.HTTPError, ConfigurationError)) else type(e).__name__,
             )
-            return _error(message)
+            return fail(ctx, _failure_outcome(e), message)
 
     return server
+
+
+async def serve() -> None:
+    """Run the server over stdio (how Claude Desktop, Cursor and agent frameworks launch it)."""
+    server = create_server()
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
+
+
+def main() -> None:
+    """Entry point. Logs go to stderr: stdout carries the MCP protocol."""
+    logging.basicConfig(
+        level=(os.getenv("EHR_MCP_LOG_LEVEL") or os.getenv("MCP_LOG_LEVEL") or "INFO").upper(),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    asyncio.run(serve())
+
+
+if __name__ == "__main__":
+    main()

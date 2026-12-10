@@ -188,7 +188,7 @@ Testing note: the automated suite mocks the EHR. The README reports manual testi
 
 Creating `Task`, `Communication` and `ServiceRequest` resources, for example to route a follow-up to a nurse queue, is planned. EHR-MCP is read-only today. When write tools arrive, the AT-006 gate applies to them automatically: each agent can write only the resource types explicitly allowed in its registry entry, and everything else is denied.
 
-Also on the roadmap: an automated Epic sandbox test suite, retry with backoff for rate-limited and transient FHIR errors, Oracle Health validation, and an OpenAPI spec for REST-based integration.
+Also on the roadmap: an automated Epic sandbox test suite, Oracle Health validation, and an OpenAPI spec for REST-based integration.
 
 ---
 

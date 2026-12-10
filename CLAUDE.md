@@ -64,7 +64,7 @@ Implements [SMART on FHIR Backend Services](https://hl7.org/fhir/smart-app-launc
 - Token refresh is automatic; callers do not manage token lifecycle
 
 ### `ehr_mcp/fhir_client.py`
-Async FHIR R4 resource fetcher. Uses `httpx.AsyncClient`. All methods are `async`. Injects Bearer token from `SMARTAuthClient` on every request.
+Async FHIR R4 resource fetcher. One shared `httpx.AsyncClient` connection pool per `FHIRClient` (closed by the server's lifespan via `aclose()`). All methods are `async`. Injects the Bearer token on every request. Every GET goes through `_get()`: retries 429/502/503/504, timeouts and dropped connections with backoff (honours `Retry-After`), renews the token once on 401, and holds a slot of the concurrency cap (`EHR_MCP_MAX_CONCURRENCY`) while in flight. Never bypass `_get()` for a FHIR request.
 
 **Key class:** `FHIRClient`
 - `get_patient(patient_id)` → raw FHIR Patient dict
@@ -74,7 +74,7 @@ Async FHIR R4 resource fetcher. Uses `httpx.AsyncClient`. All methods are `async
 - `get_observations(patient_id, count, category=None, loinc_code=None)` → US Core patient+category or patient+code search
 
 ### `ehr_mcp/context_packager.py`
-Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetches the requested resource types one after another; a resource that fails is marked `retrieval_failed` in `bundle.sections`, never silently skipped. Also provides `summarize(bundle)`, which builds a plain-language summary string locally from the bundle (no external LLM call); it starts with `INCOMPLETE DATA` when the agent must abstain.
+Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetches the requested resource types in parallel (`asyncio.gather`; the FHIR client caps requests in flight); a resource that fails is marked `retrieval_failed` in `bundle.sections`, never silently skipped. Also provides `summarize(bundle)`, which builds a plain-language summary string locally from the bundle (no external LLM call); it starts with `INCOMPLETE DATA` when the agent must abstain.
 
 **Key class:** `ClinicalContextPackager`
 - `build_context(request, withheld_by_scope=(), required_inputs=None)` → `ClinicalContextBundle`
@@ -82,6 +82,9 @@ Assembles individual FHIR resources into a typed `ClinicalContextBundle`. Fetche
 
 ### `ehr_mcp/contract.py`
 The data contract (schema 2.0): no silent missing values. `REQUIRED_FIELDS` per resource (US Core based), `check_record()` / `annotate_record()` set `missing_required`, `RequiredInput` (same format as the AKSP registry's `required_inputs`), and `assess_completeness()` builds `bundle.completeness`. Rules are vendor-neutral. Spec: `docs/fhir-data-contract.md`.
+
+### `ehr_mcp/audit.py`
+One JSON audit record per tool call, written by the `call_tool` wrapper in `server.py` whatever the outcome. Never the raw patient ID: `patient_ref` is an HMAC with `EHR_MCP_AUDIT_HMAC_KEY`. A new tool gets audited automatically; set `ctx.outcome` through `ok()`/`fail()` in the handler.
 
 ### `ehr_mcp/search_policy.py`
 Rules for agent-supplied search parameters (`search_fhir`). Keeps a search to one resource type for one patient: refuses `_include`, `_revinclude`, `_has` and other cross-resource parameters, chained parameters, and overrides of tool-owned parameters. Messages name the parameter, never its value.
@@ -119,6 +122,12 @@ OPENAI_API_KEY=your_key_here   # Only for examples/langchain_example.py; the ser
 AKSP_ENFORCEMENT=disabled      # required in any PHI deployment (AT-006 scope gate)
 AKSP_AGENT_ID=agt-001          # set by the deployment, never by the agent
 AKSP_AGENT_REGISTRY_PATH=...   # AKSP agents/agent-registry.yaml
+EHR_MCP_AUDIT_HMAC_KEY=...     # secret, 32+ bytes: patient references in audit records
+EHR_MCP_AUDIT_LOG_PATH=...     # JSON-lines audit file (owner-only)
+EHR_MCP_AUDIT_REQUIRED=false   # true: withhold results if the audit record cannot be written
+EHR_MCP_MAX_RETRIES=3          # retries for 429/502/503/504, timeouts, dropped connections
+EHR_MCP_MAX_CONCURRENCY=4      # FHIR requests in flight at once, across all calls
+EHR_MCP_LOG_LEVEL=INFO         # logs go to stderr; stdout carries the MCP protocol
 ```
 
 Copy `.env.example` to `.env`. Never commit `.env` or private key files.
@@ -164,6 +173,8 @@ make test
 
 - Do **not** log `patient_id`, resource content, or any clinical data at INFO level or above
 - Do **not** add any caching layer that persists PHI to disk
+- Audit records never hold the raw patient ID, resource content or `str(e)`: only the HMAC `patient_ref` and messages from `_error_message()`
+- Never write to stdout from the server: it carries the MCP protocol. Logs go to stderr
 - Every tool call passes the AI Kill Switch Protocol AT-006 gate (`ehr_mcp/killswitch.py`) at the top of `call_tool`, before any FHIR request. Keep it first. A new tool needs an entry in `TOOL_RESOURCES` or it is denied as out of scope. Never put patient IDs or arguments into a gate action.
 - The `search_fhir` tool returns raw FHIR — route through `healthcare-compliance-guardrail` in production pipelines
 - `search_fhir` is one resource type for one patient. Do not loosen `ehr_mcp/search_policy.py` (no `_include`/`_revinclude`/`_has`, no chaining, no override of `patient`/`subject`/`encounter`/`_count`): the AT-006 gate approves a search by its type only

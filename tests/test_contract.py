@@ -158,18 +158,16 @@ class TestSectionStatus:
         from ehr_mcp.fhir_client import FHIRClient
         from ehr_mcp.schemas import FHIRResourceType, ResourceSearchParams
 
-        client = FHIRClient.__new__(FHIRClient)
-        client.fhir_base_url = "https://fhir.example.org"
-        client._get_headers = AsyncMock(return_value={})
         response = MagicMock(
-            json=lambda: {"entry": [{"resource": {"id": "a"}}], "link": [{"relation": "next"}]}
+            status_code=200,
+            json=lambda: {"entry": [{"resource": {"id": "a"}}], "link": [{"relation": "next"}]},
         )
-        http = AsyncMock()
-        http.__aenter__.return_value.get = AsyncMock(return_value=response)
-        with patch("ehr_mcp.fhir_client.httpx.AsyncClient", return_value=http):
-            result = await client.search_resources(
-                ResourceSearchParams(resource_type=FHIRResourceType.CONDITION, patient_id="p")
-            )
+        http = MagicMock(get=AsyncMock(return_value=response))
+        client = FHIRClient("https://fhir.example.org", auth=MagicMock(), http_client=http)
+        client._get_headers = AsyncMock(return_value={})
+        result = await client.search_resources(
+            ResourceSearchParams(resource_type=FHIRResourceType.CONDITION, patient_id="p")
+        )
         assert result == [{"id": "a"}] and result.truncated is True
 
 

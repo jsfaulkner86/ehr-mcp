@@ -45,13 +45,13 @@ class FakeHTTP:
 
     async def get(self, url, headers=None, params=None, timeout=None):
         self.requests.append((url, headers, params))
-        return MagicMock(json=lambda: self.pages[url], raise_for_status=lambda: None)
+        return MagicMock(
+            status_code=200, json=lambda: self.pages[url], raise_for_status=lambda: None
+        )
 
 
 def client_with(http: FakeHTTP):
-    client = FHIRClient.__new__(FHIRClient)
-    client.fhir_base_url = BASE
-    client._vendor = None
+    client = FHIRClient(BASE, auth=MagicMock(), http_client=http)
     client._get_headers = AsyncMock(return_value={"Authorization": "Bearer t"})
     return client
 
@@ -59,11 +59,10 @@ def client_with(http: FakeHTTP):
 async def search(pages: dict, max_pages: int):
     http = FakeHTTP(pages)
     client = client_with(http)
-    with patch("ehr_mcp.fhir_client.httpx.AsyncClient", return_value=http):
-        result = await client.search_resources(
-            ResourceSearchParams(resource_type=FHIRResourceType.CONDITION, patient_id="pt-SECRET"),
-            max_pages=max_pages,
-        )
+    result = await client.search_resources(
+        ResourceSearchParams(resource_type=FHIRResourceType.CONDITION, patient_id="pt-SECRET"),
+        max_pages=max_pages,
+    )
     return result, http, client
 
 

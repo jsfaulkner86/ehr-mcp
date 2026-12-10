@@ -120,9 +120,11 @@ class TestConfigurationErrors:
     async def test_names_missing_setting(self, missing, message):
         from ehr_mcp.auth import ConfigurationError, SMARTBackendAuth
 
-        auth = SMARTBackendAuth.__new__(SMARTBackendAuth)
-        auth.token_url, auth.client_id, auth._private_key = "https://t", "cid", "key"
-        auth.scope, auth._token, auth._token_expires_at = "system/Patient.read", None, 0
+        auth = SMARTBackendAuth(
+            token_url="https://t", client_id="cid", private_key_path="/nonexistent.pem",
+            scope="system/Patient.read",
+        )
+        auth._private_key = "key"
         setattr(auth, missing, None)
         with pytest.raises(ConfigurationError, match=message):
             await auth.get_token()
